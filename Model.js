@@ -1315,8 +1315,8 @@ function buildRow(step, lang, sixHour) {
   }
 }
 
-// Kind ("rain", "sleet", "snow") for a day's precipitation column icon:
-// that of its most likely precipitation. With none in any symbol, snow when
+// Kind ("rain", "sleet", "snow") for the precipitation column icon over the
+// hourly rows: that of their most likely precipitation. With none in any symbol, snow when
 // every row is at or below 0°, otherwise rain. "" when no row shows a chance
 // pie or an amount.
 function precipColumnKind(rows) {
@@ -1361,9 +1361,11 @@ function buildHourlyDays(forecast, nowMs, hourStep, dayCount, lang) {
       }
       rows.push(buildRow(s, lang, sixHour))
     }
-    if (rows.length) days.push({ start: start, title: dayTitle(start, todayStart, lang), sixHour: sixHour,
-                                 precipKind: precipColumnKind(rows), rows: rows })
+    if (rows.length) days.push({ start: start, title: dayTitle(start, todayStart, lang), sixHour: sixHour, rows: rows })
   }
+  // One icon heads the column (over the first day) for every day shown.
+  var kind = precipColumnKind([].concat.apply([], days.map(function(day) { return day.rows })))
+  days.forEach(function(day) { day.precipKind = kind })
   return days
 }
 

@@ -483,8 +483,16 @@ test("day precipitation column kind follows the most likely kind", () => {
   assert.equal(M.precipColumnKind([row("", 0, null, "0-1 mm")]), "rain")
   // No row with a pie or an amount: no kind.
   assert.equal(M.precipColumnKind([row("", 0, -4), row("", 10, -1), row("", null, 2)]), "")
+  // The icon over the first day covers every day shown, not just that one.
   const days = M.buildHourlyDays(alingsas, NOW, 3, 3, "sv")
-  assert.ok(days.every((d) => d.precipKind === M.precipColumnKind(d.rows)))
+  const all = days.flatMap((d) => d.rows)
+  assert.ok(days.every((d) => d.precipKind === M.precipColumnKind(all)))
+  const dryFirst = all.map((r, i) => i < days[0].rows.length
+    ? { ...r, precip: { ...r.precip, kind: "", probability: 0, quarters: 0, text: "" } }
+    : { ...r, temp: -2, precip: { ...r.precip, kind: "", probability: 0, quarters: 0, text: "" } })
+  dryFirst[dryFirst.length - 1] = { ...dryFirst[dryFirst.length - 1], precip: { kind: "snow", probability: 30, quarters: 1, text: "" } }
+  assert.equal(M.precipColumnKind(dryFirst.slice(0, days[0].rows.length)), "")
+  assert.equal(M.precipColumnKind(dryFirst), "snow")
 })
 
 test("hourly rows carry precipitation and wind", () => {
