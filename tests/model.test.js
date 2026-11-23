@@ -519,11 +519,14 @@ test("long range: one row per day, today first, sane values", () => {
   assert.ok(!["\ue32b", "\ue37e"].includes(evening.icon), "night icon in overview")
   const wet = M.buildLongRange(singapore, singapore.steps[0].ms, 10, "en")
   assert.ok(wet.some((d) => d.precip !== ""), "Singapore fixture should have precipitation")
+  // Whole millimetres, "<1 mm" for a trace, nothing for a dry day.
+  for (const d of [...days, ...wet])
+    assert.equal(d.precip, d.precipMm < 0.05 ? "" : d.precipMm < 0.5 ? "<1 mm" : Math.round(d.precipMm) + " mm")
 })
 
 test("long range precipitation does not double count overlapping periods", () => {
   const days = M.buildLongRange(bergen, bergen.steps[0].ms, 10, "en")
-  const total = days.reduce((sum, d) => sum + (d.precip ? parseFloat(d.precip) : 0), 0)
+  const total = days.reduce((sum, d) => sum + d.precipMm, 0)
   let expected = 0
   let covered = -Infinity
   for (const s of bergen.steps) {

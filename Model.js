@@ -1425,7 +1425,10 @@ function buildLongRange(forecast, nowMs, dayCount, lang, fromStart) {
       icon: iconForSymbol(splitSymbol(entry.noon || "").base + "_day"),
       min: roundTemp(entry.min),
       max: roundTemp(entry.max),
-      precip: entry.precip >= 0.05 ? formatNumber(entry.precip, 1, lang) + " mm" : ""
+      // MET gives tenths of a millimetre; the day's sum is shown in whole
+      // millimetres as the hourly rows are ("<1 mm" for a trace).
+      precipMm: entry.precip,
+      precip: entry.precip >= 0.05 ? formatPrecip(entry.precip) : ""
     })
   }
   return out
