@@ -12,8 +12,13 @@ const ID = "io.github.nameproof.nordic-weather"
 const repo = path.join(__dirname, "..")
 const skip = !fs.existsSync("/usr/bin/rsync") && "rsync not installed"
 
+// Every test's folder, removed when the file's tests are done.
+const roots = []
+test.after(() => { for (const root of roots) fs.rmSync(root, { recursive: true, force: true }) })
+
 function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "nw-devsync-"))
+  roots.push(root)
   const src = path.join(root, "src")
   const home = path.join(root, "home")
   const bin = path.join(root, "bin")

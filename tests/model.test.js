@@ -223,22 +223,22 @@ test("responses up to the cap pass through intact", { skip: noCurl }, async () =
   })
 })
 
-test("an oversized radar tile is stopped and leaves nothing behind", { skip: noCurl }, async () => {
+test("an oversized radar tile is stopped and leaves nothing behind", { skip: noCurl }, async (t) => {
   const os = require("node:os")
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "met-tilecap-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   await withServer(async (base, env) => {
     const r = await runCommand(M.tileDownloadCommand(dir, [
       { url: base + "/bytes/3000", file: "r_1_6_1_1.png" },
       { url: base + "/endless", file: "r_2_6_1_1.png" },
       { url: base + "/bytes/3001", file: "r_3_6_1_1.png" },
     ], "agent/1"), env)
-    assert.equal(r.stdout.trim(), "3 1")  // three fetched, the oversized one still missing
+    assert.equal(r.stdout.trim(), "2 1")  // two fetched, the oversized one still missing
     assert.ok(r.ms < 5000, "took " + r.ms + " ms")
     assert.equal(fs.statSync(path.join(dir, "r_1_6_1_1.png")).size, 3000)
     assert.equal(fs.statSync(path.join(dir, "r_3_6_1_1.png")).size, 3001)
     assert.deepEqual(fs.readdirSync(dir).sort(), ["r_1_6_1_1.png", "r_3_6_1_1.png"])
   })
-  fs.rmSync(dir, { recursive: true, force: true })
 })
 
 test("HTTP response parsing and cache policy", () => {
@@ -877,11 +877,19 @@ test("radar tile urls and cache names", () => {
   assert.deepEqual(dl[0], { url: "https://tiles.yr.no/u/6/3/4", file: "r_1_6_3_4.png" })  // no run id in these templates
 })
 
-test("tile download fetches only missing tiles and never keeps failures", () => {
+test("frame files load from any cache folder name", () => {
+  assert.equal(M.fileUrl("/home/u/.cache/nw/tiles/f_1_v.png"), "file:///home/u/.cache/nw/tiles/f_1_v.png")
+  // "#" and "?" stay in the path instead of starting a fragment or query.
+  assert.equal(M.fileUrl("/tmp/a#b/c?d/f_1_v.png"), "file:///tmp/a%23b/c%3Fd/f_1_v.png")
+  assert.equal(new URL(M.fileUrl("/tmp/a#b/f 1.png")).pathname, "/tmp/a%23b/f%201.png")
+})
+
+test("tile download fetches only missing tiles and never keeps failures", (t) => {
   const { execFileSync } = require("node:child_process")
   const os = require("node:os")
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "met-tiles-"))
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), "met-fakecurl-"))
+  t.after(() => { for (const d of [dir, bin]) fs.rmSync(d, { recursive: true, force: true }) })
   const log = path.join(bin, "calls")
   // Fake curl: logs its URLs; writes each -o target unless the URL contains "missing".
   fs.writeFileSync(path.join(bin, "curl"), `#!/bin/bash
@@ -905,28 +913,36 @@ done
   fs.writeFileSync(path.join(dir, "r_9_6_9_9.png.part"), "partial")
   const old = new Date(Date.now() - 3 * 3600 * 1000)
   fs.utimesSync(path.join(dir, "r_9_6_9_9.png.part"), old, old)
+  // A tile from three hours ago that is still wanted: pruned first, then
+  // fetched again, not counted as there and then deleted.
+  fs.writeFileSync(path.join(dir, "r_3_6_9_9.png"), "stale")
+  fs.utimesSync(path.join(dir, "r_3_6_9_9.png"), old, old)
   const out = run([
     { url: "https://tiles.yr.no/cached", file: "r_0_6_9_9.png" },
     { url: "https://tiles.yr.no/r1", file: "r_1_6_1_1.png" },
     { url: "https://tiles.yr.no/missing", file: "r_2_6_1_1.png" },
+    { url: "https://tiles.yr.no/old", file: "r_3_6_9_9.png" },
   ])
-  assert.equal(out, "2 1")  // two were not cached; one of them failed and is still missing
+  assert.equal(out, "2 1")  // two fetched; one failed and is still missing
   // Each file is limited to MAX_TILE_BYTES (in 1 KiB blocks); a write past it
   // fails instead of killing curl, and the partial file is removed.
   assert.deepEqual(fs.readFileSync(log, "utf8").trim().split("\n"),
-                   ["fsize " + M.MAX_TILE_BYTES / 1024, "xfsz ignored", "remove-on-error", "https://tiles.yr.no/r1", "https://tiles.yr.no/missing"])
+                   ["fsize " + M.MAX_TILE_BYTES / 1024, "xfsz ignored", "remove-on-error",
+                    "https://tiles.yr.no/r1", "https://tiles.yr.no/missing", "https://tiles.yr.no/old"])
   assert.equal(fs.readFileSync(path.join(dir, "r_0_6_9_9.png"), "utf8"), "cached")
   assert.equal(fs.readFileSync(path.join(dir, "r_1_6_1_1.png"), "utf8"), "PNG")
+  assert.equal(fs.readFileSync(path.join(dir, "r_3_6_9_9.png"), "utf8"), "PNG")
   assert.ok(!fs.existsSync(path.join(dir, "r_2_6_1_1.png")))
   assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith(".part")), [])
 })
 
-test("radar frames are assembled with each tile in its place", { skip: !fs.existsSync("/usr/bin/magick") && "ImageMagick not installed" }, () => {
+test("radar frames are assembled with each tile in its place", { skip: !fs.existsSync("/usr/bin/magick") && "ImageMagick not installed" }, (t) => {
   const { execFileSync } = require("node:child_process")
   const os = require("node:os")
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "met-frames-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   // Two 256 px tiles: red and blue. The view puts them at (-100, 10) and
-  // (156, 10) scaled to 128 px, on a 200×150 map.
+  // (28, 10) scaled to 128 px, on a 200×150 map.
   execFileSync("magick", ["-size", "256x256", "xc:#ff0000", path.join(dir, "r_1_6_1_1.png")])
   execFileSync("magick", ["-size", "256x256", "xc:#0000ff", path.join(dir, "r_1_6_2_1.png")])
   const tiles = [{ z: 6, x: 1, y: 1, left: -100, top: 10, size: 128 }, { z: 6, x: 2, y: 1, left: 28, top: 10, size: 128 }]

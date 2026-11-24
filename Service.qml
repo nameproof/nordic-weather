@@ -878,11 +878,14 @@ Scope {
   }
 
   // Scrubbing (the ruler on the map, or , and .): show a frame and pause.
-  // Only frames that are downloaded can be shown.
+  // Only frames that are downloaded can be shown. A step to the next frame
+  // advances the tick as playback does, onto the image already decoded
+  // for it.
   function seekFrame(index) {
     var n = Math.min(yrDisplay.frames.length, yrPlayLimit)
     if (n <= 0) return
-    yrPlayhead = { frame: Math.max(0, Math.min(n - 1, index)), tick: yrPlayhead.tick }
+    var frame = Math.max(0, Math.min(n - 1, index))
+    yrPlayhead = { frame: frame, tick: yrPlayhead.tick + (frame === yrPlayhead.frame + 1 ? 1 : 0) }
     yrPaused = true
   }
 
@@ -919,7 +922,8 @@ Scope {
     Qt.callLater(maybeComposeYrFrames)
   }
   // A batch counts as downloaded only once all its tiles are on disk; until
-  // then it is retried with a growing delay.
+  // then it is retried with a growing delay, which starts over once frames
+  // are assembled (or the radar changes).
   property int yrRetryCount: 0
   Timer {
     id: yrRetry
@@ -1236,7 +1240,6 @@ Scope {
         root.yrRetryCount++
         yrRetry.restart()
       } else {
-        root.yrRetryCount = 0
         Qt.callLater(root.maybeComposeYrFrames)
         root.yrRadarDoneCount = key === root.yrRadarDoneKey ? Math.max(root.yrRadarDoneCount, upTo) : upTo
         root.yrRadarDoneKey = key
@@ -1253,8 +1256,12 @@ Scope {
       if (ok && made === total) {
         root.yrComposedKey = loop.base
         root.yrComposedCount = loop.ready
-        // A partial loop only stands in while nothing complete plays.
-        if (loop.viewKey === root.yrViewKey && (!loop.partial || !(root.yrShownValid && !root.yrShown.partial))) {
+        root.yrRetryCount = 0
+        // Only for the radar as it is now (not one dropped or replaced
+        // meanwhile); a partial loop only stands in while nothing complete
+        // plays.
+        if (loop.base === root.yrRadarKey && loop.viewKey === root.yrViewKey
+            && (!loop.partial || !(root.yrShownValid && !root.yrShown.partial))) {
           root.yrPending = loop
           root.publishYrLoop(false)
         }

@@ -79,7 +79,8 @@ test("base map extract cache round-trips and refuses malformed files", { skip: !
 import importlib.util, os, struct, sys, tempfile
 spec = importlib.util.spec_from_file_location("bb", sys.argv[1])
 bb = importlib.util.module_from_spec(spec); spec.loader.exec_module(bb)
-d = tempfile.mkdtemp()
+tmp = tempfile.TemporaryDirectory()  # removed when the program exits
+d = tmp.name
 path = os.path.join(d, "region.features")
 water, roads, borders = [b"\x01" * 9, b""], [("motorway", b"\x02" * 5), ("secondary", b"\x03")], [b"\x04" * 3]
 bb.write_extract(path, water, roads, borders)

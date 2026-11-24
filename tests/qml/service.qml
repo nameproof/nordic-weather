@@ -25,9 +25,11 @@ Scope {
     location: ({ name: "Test", latitude: 57.93, longitude: 12.53 })
     function maybeFetch(force) {}
     function yrIndexDue(kind, now) { return false }
-    // Records whether the index's frames are known when downloads are
-    // checked (no downloads run in the test).
-    function maybeDownloadYrTiles() { if (yrRadarKey !== "") test.downloadChecks.push(yrRadar.frames.length > 0) }
+    // Records whether the frames at hand are the key's own when downloads
+    // are checked (no downloads run in the test).
+    function maybeDownloadYrTiles() {
+      if (yrRadarKey !== "") test.downloadChecks.push(yrRadarKey === yrViewKey + "|" + Model.radarFramesKey(yrRadar.frames))
+    }
     function setLocationIfChanged(next) {}
     function detectLocation() {}
   }
@@ -165,8 +167,14 @@ Scope {
       next()
     } else if (stage === 2 && Date.now() - since > 300) {
       check(service.yrFrame === savedFrame, "pause must hold the frame")
-      service.seekFrame(1)
+      service.seekFrame(0)
+      var tick = service.yrPlayhead.tick
+      service.stepFrame(1)
       check(service.yrFrame === 1 && service.yrPaused, "seek must select a frame and stay paused")
+      check(service.yrPlayhead.tick === tick + 1, "a step forward moves onto the image decoded for it")
+      service.stepFrame(-1)
+      check(service.yrFrame === 0 && service.yrPlayhead.tick === tick + 1, "a step back stays on the current slot")
+      service.seekFrame(1)
       service.yrPending = loop("second", [300000, 600000, 900000])
       check(!service.publishYrLoop(false), "a loop on screen is only replaced at a frame boundary")
       service.togglePause()

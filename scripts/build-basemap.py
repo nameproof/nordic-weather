@@ -324,7 +324,7 @@ def extract_places(pbf):
 
 
 def places_all(jobs):
-    pbfs = sorted(os.path.join(OSM, f) for f in os.listdir(OSM) if f.endswith("-latest.osm.pbf"))
+    pbfs = sorted(region_pbfs())
     places = []
     with ProcessPoolExecutor(max_workers=jobs) as pool:
         for name, found in pool.map(extract_places, pbfs):
@@ -351,11 +351,17 @@ def region_names():
         return [os.path.basename(line.strip()) for line in f if line.strip() and not line.startswith("#")]
 
 
-def extract_all(jobs):
+def region_pbfs():
+    """The regions' downloaded extracts; exits naming any that are missing."""
     pbfs = [os.path.join(OSM, name + "-latest.osm.pbf") for name in region_names()]
     missing = [p for p in pbfs if not os.path.exists(p)]
     if missing:
         sys.exit(f"missing {', '.join(os.path.basename(p) for p in missing)}; run --download")
+    return pbfs
+
+
+def extract_all(jobs):
+    pbfs = region_pbfs()
     # Largest first so the long ones start early.
     pbfs.sort(key=lambda p: -os.path.getsize(p))
     with ProcessPoolExecutor(max_workers=jobs) as pool:

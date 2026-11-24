@@ -2687,6 +2687,12 @@ function radarFrameFile(frame, viewKey) {
   return "f_" + radarFrameId(frame) + "_" + viewKey + ".png"
 }
 
+// A file:// URL for an absolute path, each segment encoded, so a "#" or "?"
+// in a folder name stays part of the path.
+function fileUrl(path) {
+  return "file://" + String(path).split("/").map(encodeURIComponent).join("/")
+}
+
 // One argument per frame: "frameFile|tileFile:left:top|…" (the radar view's
 // tiles for that frame).
 function frameComposeSpecs(radarTiles, frames, viewKey) {
@@ -2707,6 +2713,8 @@ function frameComposeSpecs(radarTiles, frames, viewKey) {
 // tile missing is left out rather than drawn with a hole. Only decode PNG
 // tiles of at most 256x256, with a bounded canvas and pixel cache. Temporary
 // output lives in a fresh private directory, never a planted .part link.
+// Frames and work folders older than 2 h are pruned first, so a frame
+// still wanted is assembled again rather than counted and then deleted.
 // Prints "<frames> <frames on disk>".
 function frameComposeCommand(dir, width, height, tilePx, specs) {
   if (!(width >= 1 && width <= 1024 && height >= 1 && height <= 1024 && tilePx >= 1 && tilePx <= 512))
@@ -2716,6 +2724,8 @@ function frameComposeCommand(dir, width, height, tilePx, specs) {
     + cacheGuardScript()
     + [
       'mkdir -p -- "$dir"',
+      'find "$dir" -maxdepth 1 -name "f_*.png" -mmin +120 -delete 2>/dev/null || true',
+      'find "$dir" -maxdepth 1 -type d -name ".nw-frames.*" -mmin +120 -exec rm -rf -- {} + 2>/dev/null || true',
       'work=$(mktemp -d "$dir/.nw-frames.XXXXXXXX")',
       'trap \'rm -rf -- "$work"\' EXIT',
       'compose() {',
@@ -2740,8 +2750,6 @@ function frameComposeCommand(dir, width, height, tilePx, specs) {
       'n=0',
       'for spec in "$@"; do compose "$spec" & n=$((n + 1)); if (( n % 4 == 0 )); then wait; fi; done',
       'wait',
-      'find "$dir" -maxdepth 1 -name "f_*.png" -mmin +120 -delete 2>/dev/null || true',
-      'find "$dir" -maxdepth 1 -type d -name ".nw-frames.*" -mmin +120 -exec rm -rf -- {} + 2>/dev/null || true',
       'made=0',
       'for spec in "$@"; do [[ -f $dir/${spec%%|*} && -s $dir/${spec%%|*} && ! -L $dir/${spec%%|*} ]] && made=$((made + 1)); done',
       'echo "$# $made"'
@@ -2819,18 +2827,22 @@ function cacheSetupCommand(cacheDir, settingsDir) {
 // A file-size limit (ulimit -f) holds each tile to MAX_TILE_BYTES: a write
 // past it fails that transfer (SIGXFSZ is ignored, so it doesn't kill
 // curl), and --remove-on-error drops the partial file. Tiles, .part files
-// and work folders older than 2 h are pruned.
-// Prints "<fetched> <missing>": missing counts the tiles still not on disk
-// afterwards (failed, or listed in the index before yr.no published them).
+// and work folders older than 2 h are pruned first, so a tile still wanted
+// is fetched again rather than counted and then deleted.
+// Prints "<fetched> <missing>": fetched counts the tiles downloaded, missing
+// those still not on disk afterwards (failed, or listed in the index before
+// yr.no published them).
 function tileDownloadCommand(dir, downloads, agent) {
   var script = 'set -euo pipefail\n'
     + 'dir=$1; ua=$2; max=$3; cache=${dir%/*}; shift 3\n'
     + cacheGuardScript()
     + [
       'mkdir -p -- "$dir"',
+      'find "$dir" -maxdepth 1 \\( -name "r_*.png" -o -name "r_*.png.part" \\) -mmin +120 -delete 2>/dev/null || true',
+      'find "$dir" -maxdepth 1 -type d -name ".nw-tiles.*" -mmin +120 -exec rm -rf -- {} + 2>/dev/null || true',
       'work=$(mktemp -d "$dir/.nw-tiles.XXXXXXXX")',
       'trap \'rm -rf -- "$work"\' EXIT',
-      'args=(); parts=(); files=()',
+      'args=(); parts=(); files=(); fetched=0',
       'while (( $# >= 2 )); do',
       '  [[ $2 =~ ^r_[[:alnum:]_-]+[.]png$ ]] || exit 1',
       '  files+=("$2")',
@@ -2844,14 +2856,12 @@ function tileDownloadCommand(dir, downloads, agent) {
       '   exec curl -q --proto =https --globoff -sS --fail --parallel --parallel-max 24 --max-time 60 --remove-on-error \\',
       '     -A "$ua" "${args[@]}") 2>/dev/null || true',
       '  for f in "${parts[@]}"; do',
-      '    if [[ -s $work/$f ]]; then mv -fT -- "$work/$f" "$dir/$f"; fi',
+      '    if [[ -s $work/$f ]]; then mv -fT -- "$work/$f" "$dir/$f"; fetched=$((fetched + 1)); fi',
       '  done',
       'fi',
       'missing=0',
       'for f in "${files[@]}"; do [[ -f $dir/$f && -s $dir/$f && ! -L $dir/$f ]] || missing=$((missing + 1)); done',
-      'find "$dir" -maxdepth 1 \\( -name "r_*.png" -o -name "r_*.png.part" \\) -mmin +120 -delete 2>/dev/null || true',
-      'find "$dir" -maxdepth 1 -type d -name ".nw-tiles.*" -mmin +120 -exec rm -rf -- {} + 2>/dev/null || true',
-      'echo "${#parts[@]} $missing"'
+      'echo "$fetched $missing"'
     ].join("\n") + "\n"
   var cmd = ["bash", "-c", script, "bash", dir, agent, String(MAX_TILE_BYTES)]
   for (var i = 0; i < downloads.length; i++)
@@ -2929,6 +2939,7 @@ if (typeof module !== "undefined") {
     radarFrameAt: radarFrameAt,
     mapViewKey: mapViewKey,
     radarFrameFile: radarFrameFile,
+    fileUrl: fileUrl,
     frameComposeSpecs: frameComposeSpecs,
     frameComposeCommand: frameComposeCommand,
     cacheSetupCommand: cacheSetupCommand,

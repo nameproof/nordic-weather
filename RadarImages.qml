@@ -101,7 +101,7 @@ Item {
       onImagesFailedChanged: if (imagesFailed) root.failed()
 
       function urlFor(frame) {
-        return frame ? "file://" + root.directory + "/" + Model.radarFrameFile(frame, loop.viewKey) : ""
+        return frame ? Model.fileUrl(root.directory + "/" + Model.radarFrameFile(frame, loop.viewKey)) : ""
       }
 
       // Frames are drawn 1:1, sampled at pixel centres.

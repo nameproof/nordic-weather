@@ -304,6 +304,15 @@ Panel {
   // doesn't fit it.
   readonly property int radarMapWidth: 659
   readonly property int radarMapHeight: 761
+  // The map's scale to fit the screen's height with the time stamps,
+  // status and credits under it: below 1 on a short screen, so all of the
+  // map and its ruler stay in view. The panel narrows with it.
+  readonly property real radarFitScale: {
+    if (!(panel.availableCardHeight > 0)) return 1
+    var room = panel.availableCardHeight - panel.verticalContentInset - radarPane.spacing - Style.space(8)
+      - radarStatus.implicitHeight - credits.implicitHeight - 2
+    return Math.max(0.25, Math.min(1, room / radarMapHeight))
+  }
 
   // Column widths for the hourly table, shared by every row.
   readonly property int hourRowHeight: Style.space(20)
@@ -533,7 +542,8 @@ Panel {
     open: root.opened
     centerOnBar: true
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(root.forecastWidth + (root.radarOpen ? root.radarGap + root.radarMapWidth : 0))
+    contentWidth: panel.fittedContentWidth(root.forecastWidth
+      + (root.radarOpen ? root.radarGap + Math.round(root.radarMapWidth * root.radarFitScale) : 0))
     contentHeight: panel.fittedContentHeight(Math.max(weatherColumn.implicitHeight,
       root.radarOpen ? radarPane.implicitHeight + Style.space(8) + credits.implicitHeight : 0))
 
@@ -1935,7 +1945,7 @@ Panel {
         width: Math.max(0, parent.width - weatherScroll.width - root.radarGap)
         spacing: Style.space(8)
 
-        readonly property real mapScale: Math.min(1, width / root.radarMapWidth)
+        readonly property real mapScale: Math.min(root.radarFitScale, width / root.radarMapWidth)
 
         Rectangle {
           id: radarBox
