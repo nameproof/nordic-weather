@@ -1347,11 +1347,19 @@ Panel {
               opacity: root.view.nowcast && root.view.nowcast.wet ? 0.10 : 0.05
             }
 
+            // Up to the outlook line, or the Radar button when that is
+            // hidden. A line too long for that (a few Finnish ones) steps
+            // down one font size, as the hourly conditions do.
             Text {
               anchors.left: parent.left
               anchors.leftMargin: Style.space(12)
+              anchors.right: sparkline.visible ? sparkline.left : radarToggle.left
+              anchors.rightMargin: Style.space(10)
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
+              fontSizeMode: Text.HorizontalFit
+              minimumPixelSize: Style.font.bodySmall
+              elide: Text.ElideRight
               text: "  " + (root.view.nowcast ? root.view.nowcast.summary : "")  // raindrop
               // Muted while MET's radar is down for the place.
               color: root.view.nowcast && root.view.nowcast.unavailable ? root.dim : root.fg
@@ -1389,8 +1397,11 @@ Panel {
               }
             }
 
+            // The outlook as bars, only when it holds precipitation: a dry
+            // one adds nothing to the line beside it.
             Row {
               id: sparkline
+              visible: !!root.view.nowcast && root.view.nowcast.wet
               anchors.right: radarToggle.left
               anchors.rightMargin: Style.space(10)
               anchors.bottom: parent.bottom

@@ -82,8 +82,10 @@ var STRINGS = {
     snow: "Snö",
     nowcastDry: "Uppehåll",
     nowcastUnavailable: "Radar otillgänglig",
-    nowcastStopping: "{kind} upphör om {n} min",
-    nowcastStarting: "{kind} om {n} min",
+    nowcastStopping: "{kind} upphör om {when}",
+    nowcastStarting: "{kind} om {when}",
+    nowcastMinutes: "{n} min",
+    nowcastHours: ["en timme", "1½ timme", "två timmar"],
     radar: "Radar",
     radarLoading: "Hämtar radar…",
     radarNow: "Nu",
@@ -140,8 +142,10 @@ var STRINGS = {
     snow: "Snø",
     nowcastDry: "Opphold",
     nowcastUnavailable: "Radar utilgjengelig",
-    nowcastStopping: "{kind} gir seg om {n} min",
-    nowcastStarting: "{kind} om {n} min",
+    nowcastStopping: "{kind} gir seg om {when}",
+    nowcastStarting: "{kind} om {when}",
+    nowcastMinutes: "{n} min",
+    nowcastHours: ["en time", "1½ time", "to timer"],
     radar: "Radar",
     radarLoading: "Henter radar…",
     radarNow: "Nå",
@@ -197,8 +201,10 @@ var STRINGS = {
     snow: "Sne",
     nowcastDry: "Tørvejr",
     nowcastUnavailable: "Radar utilgængelig",
-    nowcastStopping: "{kind} stopper om {n} min",
-    nowcastStarting: "{kind} om {n} min",
+    nowcastStopping: "{kind} stopper om {when}",
+    nowcastStarting: "{kind} om {when}",
+    nowcastMinutes: "{n} min",
+    nowcastHours: ["en time", "1½ time", "to timer"],
     radar: "Radar",
     radarLoading: "Henter radar…",
     radarNow: "Nu",
@@ -257,8 +263,10 @@ var STRINGS = {
     snow: "Lumisade",
     nowcastDry: "Poutaa",
     nowcastUnavailable: "Tutka ei käytettävissä",
-    nowcastStopping: "{kind} loppuu {n} min kuluttua",
-    nowcastStarting: "{kind} alkaa {n} min kuluttua",
+    nowcastStopping: "{kind} loppuu {when}",
+    nowcastStarting: "{kind} alkaa {when}",
+    nowcastMinutes: "{n} min kuluttua",
+    nowcastHours: ["tunnin kuluttua", "1½ tunnin kuluttua", "kahden tunnin kuluttua"],
     radar: "Tutka",
     radarLoading: "Ladataan tutkaa…",
     radarNow: "Nyt",
@@ -314,8 +322,10 @@ var STRINGS = {
     snow: "Snow",
     nowcastDry: "Dry",
     nowcastUnavailable: "Radar unavailable",
-    nowcastStopping: "{kind} stops in {n} min",
-    nowcastStarting: "{kind} in {n} min",
+    nowcastStopping: "{kind} stops in {when}",
+    nowcastStarting: "{kind} in {when}",
+    nowcastMinutes: "{n} min",
+    nowcastHours: ["an hour", "1½ hours", "two hours"],
     radar: "Radar",
     radarLoading: "Loading radar…",
     radarNow: "Now",
@@ -1457,6 +1467,19 @@ function kindWord(kind, lang) {
   return kind === "rain" ? s.rain : kind === "sleet" ? s.sleet : kind === "snow" ? s.snow : s.precipitation
 }
 
+// When a change in the radar outlook comes, as said: minutes under an hour
+// (at least 5, the radar's step), then the nearest half hour, "en timme",
+// "1½ timme", "två timmar" (halves round up, so 75 min is 1½ hours and
+// 105 min two hours; the outlook ends near two). The ½ keeps the longest
+// line short enough for the radar row.
+function nowcastWhen(minutes, lang) {
+  var s = strings(lang)
+  var m = Math.max(5, minutes)
+  if (m < 60) return fill(s.nowcastMinutes, { n: m })
+  var halfHours = Math.min(4, Math.round(m / 30))
+  return s.nowcastHours[halfHours - 2]
+}
+
 // Radar nowcast → one sentence plus points for a sparkline. While MET's
 // radar is down for the place, only that is said (unavailable, no points),
 // so the row and its radar map button stay. Null when the place has no
@@ -1494,9 +1517,9 @@ function buildNowcast(nowcast, nowMs, lang) {
       for (var d = 1; d < points.length; d++) if (points[d].rate <= 0) { firstDry = d; break }
       summary = firstDry < 0
         ? kind
-        : fill(s2.nowcastStopping, { kind: kind, n: Math.max(5, points[firstDry].minutes) })
+        : fill(s2.nowcastStopping, { kind: kind, when: nowcastWhen(points[firstDry].minutes, lang) })
     } else {
-      summary = fill(s2.nowcastStarting, { kind: kind, n: Math.max(5, points[firstWet].minutes) })
+      summary = fill(s2.nowcastStarting, { kind: kind, when: nowcastWhen(points[firstWet].minutes, lang) })
     }
   }
 
@@ -3026,6 +3049,7 @@ if (typeof module !== "undefined") {
     buildLongRange: buildLongRange,
     longRangeScale: longRangeScale,
     buildNowcast: buildNowcast,
+    nowcastWhen: nowcastWhen,
     buildView: buildView,
     notification: notification,
     summaryText: summaryText,

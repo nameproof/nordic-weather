@@ -550,6 +550,18 @@ test("nowcast summary", () => {
   for (let i = 0; i < 3; i++) stopping.steps[i].instant.precipitation_rate = 1.2
   assert.equal(M.buildNowcast(stopping, stopping.steps[0].ms, "en").summary, "Precipitation stops in 15 min")
 
+  // Minutes under an hour, then the nearest half hour in words.
+  const when = (lang) => [5, 55, 60, 70, 75, 100, 105, 115].map((m) => M.nowcastWhen(m, lang))
+  assert.deepEqual(when("sv"), ["5 min", "55 min", "en timme", "en timme", "1½ timme", "1½ timme", "två timmar", "två timmar"])
+  assert.deepEqual(when("en"), ["5 min", "55 min", "an hour", "an hour", "1½ hours", "1½ hours", "two hours", "two hours"])
+  assert.equal(M.nowcastWhen(0, "sv"), "5 min")
+  for (const lang of ["nb", "da", "fi"]) assert.ok(when(lang).every((text) => text && !text.includes("undefined")), lang)
+  const later = JSON.parse(JSON.stringify(nowcastAlingsas))
+  later.steps[17].instant.precipitation_rate = 0.5
+  later.steps[17].period1 = { hours: 1, symbol: "lightrain", details: {} }
+  assert.equal(M.buildNowcast(later, later.steps[0].ms, "sv").summary, "Regn om 1½ timme")
+  assert.equal(M.buildNowcast(later, later.steps[0].ms, "fi").summary, "Vesisade alkaa 1½ tunnin kuluttua")
+
   const wetAll = JSON.parse(JSON.stringify(nowcastAlingsas))
   for (const st of wetAll.steps) {
     st.instant.precipitation_rate = 0.8
