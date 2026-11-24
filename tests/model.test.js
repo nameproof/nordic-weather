@@ -70,7 +70,7 @@ test("languages: every entry is complete", () => {
   }
 })
 
-test("Norwegian: descriptions, dates, numbers and hours", () => {
+test("Norwegian: descriptions, dates and hours", () => {
   assert.equal(M.describeSymbol("clearsky_day", "nb"), "Klarvær")
   assert.equal(M.describeSymbol("lightrain", "nb"), "Lett regn")
   assert.equal(M.describeSymbol("heavyrainshowersandthunder_day", "nb"), "Kraftige regnbyger og torden")
@@ -423,10 +423,10 @@ test("pressure: now, its forecast change over 3 hours, and where it stands", () 
   const edges = [20 / 66, 45 / 66]
   // 1010.5 → 1013.2: rising, not yet steep; normal.
   assert.deepEqual(M.buildPressure(fc, 0.5 * 3600000),
-    { value: 1011, change: 2.7, arrow: "\u2197", zone: 1, mark: 31 / 66, edges })
+    { value: 1011, arrow: "\u2197", zone: 1, mark: 31 / 66, edges })
   // Past the forecast's end there's no change to show.
   assert.deepEqual(M.buildPressure(fc, 3 * 3600000),
-    { value: 1013, change: null, arrow: "", zone: 1, mark: 0.5, edges })
+    { value: 1013, arrow: "", zone: 1, mark: 0.5, edges })
   assert.equal(M.buildPressure({ steps: [step(0, 1020), step(3, 1016.5)] }, 0).arrow, "\u2193")
   assert.equal(M.buildPressure({ steps: [step(0, 1020), step(3, 1020.4)] }, 0).arrow, "\u2192")
   // Zones by the shown value: 1025 is still normal, 999 low.
@@ -520,21 +520,38 @@ test("long range: one row per day, today first, sane values", () => {
   assert.ok(!["\ue32b", "\ue37e"].includes(evening.icon), "night icon in overview")
   const wet = M.buildLongRange(singapore, singapore.steps[0].ms, 10, "en")
   assert.ok(wet.some((d) => d.precip !== ""), "Singapore fixture should have precipitation")
-  // Whole millimetres, "<1 mm" for a trace, nothing for a dry day.
-  for (const d of [...days, ...wet])
-    assert.equal(d.precip, d.precipMm < 0.05 ? "" : d.precipMm < 0.5 ? "<1 mm" : Math.round(d.precipMm) + " mm")
+  for (const d of [...days, ...wet]) assert.match(d.precip, /^(|<1 mm|[1-9]\d* mm)$/)
 })
 
+// A day of steps from 08:00 local: [hour, period1 mm, period6 mm] (null for
+// no period of that length).
+function precipDay(steps) {
+  const base = new Date(2026, 8, 26, 8).getTime()
+  const period = (hours, mm) => mm === null ? null
+    : { hours, symbol: "rain", details: { precipitation_amount: mm } }
+  return { steps: steps.map(([h, p1, p6]) => ({
+    ms: base + h * 3600000,
+    instant: { air_temperature: 10 },
+    period1: period(1, p1),
+    period6: period(6, p6)
+  })) }
+}
+
 test("long range precipitation does not double count overlapping periods", () => {
-  const days = M.buildLongRange(bergen, bergen.steps[0].ms, 10, "en")
-  const total = days.reduce((sum, d) => sum + d.precipMm, 0)
-  let expected = 0
-  let covered = -Infinity
-  for (const s of bergen.steps) {
-    const p = s.period1 || s.period6
-    if (p && s.ms >= covered) { expected += p.details.precipitation_amount || 0; covered = s.ms + p.hours * 3600000 }
+  // A 6 h period at 08 covers the hourly ones at 09–13; 14 is past it.
+  const fc = precipDay([[0, null, 6], [1, 1, null], [2, 1, null], [3, 1, null], [4, 1, null], [5, 1, null], [6, 1, null]])
+  assert.equal(M.buildLongRange(fc, fc.steps[0].ms, 1, "en")[0].precip, "7 mm")
+})
+
+test("long range precipitation: the day's sum in whole millimetres", () => {
+  const sum = (amounts) => {
+    const fc = precipDay(amounts.map((mm, i) => [i, mm, null]))
+    return M.buildLongRange(fc, fc.steps[0].ms, 1, "en")[0].precip
   }
-  assert.ok(Math.abs(total - expected) < 0.5, total + " vs " + expected)
+  // 0.6 + 0.7 + 0.2 is 1.4999… in floating point; the day has 1.5 mm.
+  assert.equal(sum([0.6, 0.7, 0.2]), "2 mm")
+  assert.equal(sum([0.1, 0.2]), "<1 mm")
+  assert.equal(sum([0, 0]), "")
 })
 
 test("nowcast summary", () => {

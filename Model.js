@@ -1236,7 +1236,6 @@ function buildPressure(forecast, nowMs) {
   var value = Math.round(now)
   return {
     value: value,
-    change: change,
     arrow: arrow,
     zone: value < PRESSURE_ZONES[0] ? 0 : value > PRESSURE_ZONES[1] ? 2 : 1,
     mark: pressureFraction(value),
@@ -1322,9 +1321,9 @@ function buildRow(step, lang, sixHour) {
 }
 
 // Kind ("rain", "sleet", "snow") for the precipitation column icon over the
-// hourly rows: that of their most likely precipitation. With none in any symbol, snow when
-// every row is at or below 0°, otherwise rain. "" when no row shows a chance
-// pie or an amount.
+// hourly rows: that of their most likely precipitation. With none in any
+// symbol, snow when every row is at or below 0°, otherwise rain. "" when no
+// row shows a chance pie or an amount.
 function precipColumnKind(rows) {
   if (rows.every(function(row) { return row.precip.quarters === 0 && row.precip.text === "" })) return ""
   var best = null
@@ -1389,7 +1388,7 @@ function buildLongRange(forecast, nowMs, dayCount, lang, fromStart) {
     var key = localDateKey(ms)
     if (!byDay[key]) {
       byDay[key] = { start: localDayStart(ms, 0), min: Infinity, max: -Infinity,
-                     precip: 0, hasPeriod: false, noon: null, noonDist: Infinity }
+                     precipTenths: 0, hasPeriod: false, noon: null, noonDist: Infinity }
       order.push(key)
     }
     return byDay[key]
@@ -1413,7 +1412,8 @@ function buildLongRange(forecast, nowMs, dayCount, lang, fromStart) {
     var period = s.period1 || s.period6
     if (period && s.ms >= coveredUntil) {
       var amount = period.details.precipitation_amount
-      if (isNum(amount)) day.precip += amount
+      // In whole tenths, MET's precision, so the sum is exact.
+      if (isNum(amount)) day.precipTenths += Math.round(amount * 10)
       day.hasPeriod = true
       coveredUntil = s.ms + period.hours * HOUR_MS
     }
@@ -1431,10 +1431,8 @@ function buildLongRange(forecast, nowMs, dayCount, lang, fromStart) {
       icon: iconForSymbol(splitSymbol(entry.noon || "").base + "_day"),
       min: roundTemp(entry.min),
       max: roundTemp(entry.max),
-      // MET gives tenths of a millimetre; the day's sum is shown in whole
-      // millimetres as the hourly rows are ("<1 mm" for a trace).
-      precipMm: entry.precip,
-      precip: entry.precip >= 0.05 ? formatPrecip(entry.precip) : ""
+      // In whole millimetres as the hourly rows are ("<1 mm" for a trace).
+      precip: entry.precipTenths > 0 ? formatPrecip(entry.precipTenths / 10) : ""
     })
   }
   return out

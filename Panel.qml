@@ -1196,7 +1196,7 @@ Panel {
                         width: Math.round(modelData[1]) - x
                         height: Style.space(3)
                         anchors.verticalCenter: parent.verticalCenter
-                        color: index === pressureBar.pressure.zone ? Color.accent : root.faint
+                        color: pressureBar.pressure && index === pressureBar.pressure.zone ? Color.accent : root.faint
                       }
                     }
                     Rectangle {
