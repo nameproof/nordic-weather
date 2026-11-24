@@ -33,7 +33,6 @@ var NOWCAST_BACKGROUND_MS = 15 * 60000
 // One entry per language: its text, plus what differs beyond text.
 //   locales:  locale-name prefixes that pick it (the first entry matching
 //             Qt.locale().name wins; English is the fallback)
-//   decimal:  decimal separator
 //   dayDate:  a day's date in titles ({day}; {month} from months, or
 //             {monthNumber} 1–12)
 //   hour:     the hour unit in short texts ("−1 h", "/6h")
@@ -45,7 +44,6 @@ var NOWCAST_BACKGROUND_MS = 15 * 60000
 var STRINGS = {
   sv: {
     locales: ["sv"],
-    decimal: ",",
     dayDate: "{day} {month}",
     hour: "h",
     geocode: "sv",
@@ -67,7 +65,6 @@ var STRINGS = {
     wind: "Vind",
     humidity: "Fukt",
     pressure: "Tryck",
-    pressureNext: "på 3 h",
     gust: "byar",
     forecastFrom: "prognos från",
     stale: "Inaktuell",
@@ -105,7 +102,6 @@ var STRINGS = {
   // Bokmål, also for Nynorsk and plain "no" locales.
   nb: {
     locales: ["nb", "nn", "no"],
-    decimal: ",",
     dayDate: "{day}. {month}",
     hour: "t",
     geocode: "no",
@@ -127,7 +123,6 @@ var STRINGS = {
     wind: "Vind",
     humidity: "Fukt",
     pressure: "Trykk",
-    pressureNext: "på 3 t",
     gust: "kast",
     forecastFrom: "prognose fra",
     stale: "Utdatert",
@@ -164,7 +159,6 @@ var STRINGS = {
   },
   da: {
     locales: ["da"],
-    decimal: ",",
     dayDate: "{day}. {month}",
     hour: "t",
     geocode: "da",
@@ -186,7 +180,6 @@ var STRINGS = {
     wind: "Vind",
     humidity: "Fugt",
     pressure: "Tryk",
-    pressureNext: "på 3 t",
     gust: "stød",
     forecastFrom: "prognose fra",
     stale: "Forældet",
@@ -226,7 +219,6 @@ var STRINGS = {
   // alkaa…").
   fi: {
     locales: ["fi"],
-    decimal: ",",
     dayDate: "{day}.{monthNumber}.",
     hour: "h",
     geocode: "fi",
@@ -248,7 +240,6 @@ var STRINGS = {
     wind: "Tuuli",
     humidity: "Kosteus",
     pressure: "Paine",
-    pressureNext: "/ 3 h",
     gust: "puuskat",
     forecastFrom: "ennuste klo",
     stale: "Vanhentunut",
@@ -285,7 +276,6 @@ var STRINGS = {
   },
   en: {
     locales: ["en"],
-    decimal: ".",
     dayDate: "{month} {day}",
     hour: "h",
     geocode: "en",
@@ -307,7 +297,6 @@ var STRINGS = {
     wind: "Wind",
     humidity: "Humidity",
     pressure: "Pressure",
-    pressureNext: "in 3 h",
     gust: "gusts",
     forecastFrom: "forecast from",
     stale: "Stale",
@@ -406,12 +395,6 @@ var LATEST_MS = Date.UTC(2100, 0, 1)
 
 function plausibleTime(ms) {
   return isNum(ms) && ms >= EARLIEST_MS && ms < LATEST_MS
-}
-
-function formatNumber(value, decimals, lang) {
-  if (!isNum(value)) return ""
-  var s = String(parseFloat(value.toFixed(decimals)))
-  return s.replace(".", strings(lang).decimal)
 }
 
 function roundTemp(value) {
@@ -1229,22 +1212,35 @@ function pressureAt(steps, ms) {
   return null
 }
 
-// Pressure now and its forecast change over the next 3 hours. The arrow is
-// flat under 1 hPa, and steep from 3 hPa.
-function buildPressure(forecast, nowMs, lang) {
+// The pressure bar's scale: 980–1046 hPa, the standard 1013 in the middle,
+// low under 1000 and high over 1025.
+var PRESSURE_SCALE = [980, 1046]
+var PRESSURE_ZONES = [1000, 1025]
+
+// Where `hpa` falls on the pressure bar's scale, 0–1.
+function pressureFraction(hpa) {
+  var f = (hpa - PRESSURE_SCALE[0]) / (PRESSURE_SCALE[1] - PRESSURE_SCALE[0])
+  return Math.max(0, Math.min(1, f))
+}
+
+// Pressure now, where it stands, and its forecast change over the next 3
+// hours. The arrow is flat under 1 hPa, and steep from 3 hPa. zone is 0 low,
+// 1 normal, 2 high; mark is the value on the bar, edges where the zones meet.
+function buildPressure(forecast, nowMs) {
   var now = pressureAt(forecast.steps, nowMs)
   if (now === null) return null
   var later = pressureAt(forecast.steps, nowMs + 3 * HOUR_MS)
   var change = later === null ? null : Math.round((later - now) * 10) / 10
   var arrow = change === null ? "" : Math.abs(change) < 1 ? "\u2192"
     : change > 0 ? (change >= 3 ? "\u2191" : "\u2197") : (change <= -3 ? "\u2193" : "\u2198")
-  var signed = change === null ? "" : change === 0 ? "\u00b10"
-    : (change > 0 ? "+" : "\u2212") + formatNumber(Math.abs(change), 1, lang)
+  var value = Math.round(now)
   return {
-    value: Math.round(now),
+    value: value,
     change: change,
     arrow: arrow,
-    changeText: change === null ? "" : signed + " " + strings(lang).pressureNext
+    zone: value < PRESSURE_ZONES[0] ? 0 : value > PRESSURE_ZONES[1] ? 2 : 1,
+    mark: pressureFraction(value),
+    edges: [pressureFraction(PRESSURE_ZONES[0]), pressureFraction(PRESSURE_ZONES[1])]
   }
 }
 
@@ -1294,7 +1290,7 @@ function buildCurrent(forecast, nowcast, nowMs, lang) {
       arrow: windArrow(values.windDir)
     },
     humidity: isNum(values.humidity) ? Math.round(values.humidity) : null,
-    pressure: buildPressure(forecast, nowMs, lang)
+    pressure: buildPressure(forecast, nowMs)
   }
 }
 
@@ -2969,7 +2965,6 @@ if (typeof module !== "undefined") {
     geoCommand: geoCommand,
     parseGeoLocation: parseGeoLocation,
     strings: strings,
-    formatNumber: formatNumber,
     roundTemp: roundTemp,
     parseIsoMs: parseIsoMs,
     parseHttpDateMs: parseHttpDateMs,
@@ -3045,6 +3040,7 @@ if (typeof module !== "undefined") {
     lightningShape: lightningShape,
     lightningSeed: lightningSeed,
     buildPressure: buildPressure,
+    pressureFraction: pressureFraction,
     precipColumnKind: precipColumnKind,
     buildLongRange: buildLongRange,
     longRangeScale: longRangeScale,

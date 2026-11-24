@@ -79,7 +79,6 @@ test("Norwegian: descriptions, dates, numbers and hours", () => {
   const today = Date.parse("2026-09-26T00:00:00+02:00")
   assert.equal(M.dayTitle(Date.parse("2026-09-28T00:00:00+02:00"), today, "nb"), "Mandag 28. sep")
   assert.equal(M.dayTitle(today, today, "nb"), "I dag 26. sep")
-  assert.equal(M.formatNumber(0.4, 1, "nb"), "0,4")
   assert.ok(M.geocodeUrl("Bergen", "nb").endsWith("&language=no"))
   const frames = [0, 1, 2].map((h) => ({ timeMs: h * 3600000 }))
   assert.deepEqual(M.rulerTicks(frames, 1, "nb").map((t) => t.stamp), ["\u22121 t", "Nå", "+1 t"])
@@ -92,7 +91,6 @@ test("Danish: descriptions, dates and hours", () => {
   assert.equal(M.describeSymbol("snowshowers_night", "da"), "Snebyger")
   const today = Date.parse("2026-09-26T00:00:00+02:00")
   assert.equal(M.dayTitle(Date.parse("2026-09-28T00:00:00+02:00"), today, "da"), "Mandag 28. sep")
-  assert.equal(M.formatNumber(0.4, 1, "da"), "0,4")
   const frames = [0, 1, 2].map((h) => ({ timeMs: h * 3600000 }))
   assert.deepEqual(M.rulerTicks(frames, 1, "da").map((t) => t.stamp), ["\u22121 t", "Nu", "+1 t"])
 })
@@ -106,14 +104,10 @@ test("Finnish: partitive descriptions, numeric dates", () => {
   const today = Date.parse("2026-09-26T00:00:00+02:00")
   assert.equal(M.dayTitle(Date.parse("2026-09-28T00:00:00+02:00"), today, "fi"), "Maanantai 28.9.")
   assert.equal(M.dayTitle(today, today, "fi"), "Tänään 26.9.")
-  assert.equal(M.formatNumber(0.4, 1, "fi"), "0,4")
   assert.ok(M.geocodeUrl("Oulu", "fi").endsWith("&language=fi"))
 })
 
-test("numbers use a decimal comma in Swedish", () => {
-  assert.equal(M.formatNumber(0.4, 1, "sv"), "0,4")
-  assert.equal(M.formatNumber(0.4, 1, "en"), "0.4")
-  assert.equal(M.formatNumber(1.0, 1, "sv"), "1")
+test("temperatures round without a negative zero", () => {
   assert.equal(M.roundTemp(-0.3), 0)
   assert.ok(!Object.is(M.roundTemp(-0.3), -0))
 })
@@ -421,25 +415,32 @@ test("current conditions prefer a fresh nowcast", () => {
   assert.equal(later.temp, Math.round(step.instant.air_temperature))
 })
 
-test("pressure: now and its forecast change over 3 hours", () => {
+test("pressure: now, its forecast change over 3 hours, and where it stands", () => {
   const step = (h, p) => ({ ms: h * 3600000, instant: { air_pressure_at_sea_level: p } })
   const fc = { steps: [step(0, 1010), step(1, 1011), step(2, 1012), step(3, 1013), step(4, 1013.4)] }
   assert.equal(M.pressureAt(fc.steps, 1.5 * 3600000), 1011.5)
   assert.equal(M.pressureAt(fc.steps, 5 * 3600000), null)
-  // 1010.5 → 1013.2: rising, not yet steep.
-  assert.deepEqual(M.buildPressure(fc, 0.5 * 3600000, "sv"),
-    { value: 1011, change: 2.7, arrow: "\u2197", changeText: "+2,7 på 3 h" })
+  const edges = [20 / 66, 45 / 66]
+  // 1010.5 → 1013.2: rising, not yet steep; normal.
+  assert.deepEqual(M.buildPressure(fc, 0.5 * 3600000),
+    { value: 1011, change: 2.7, arrow: "\u2197", zone: 1, mark: 31 / 66, edges })
   // Past the forecast's end there's no change to show.
-  assert.deepEqual(M.buildPressure(fc, 3 * 3600000, "en"), { value: 1013, change: null, arrow: "", changeText: "" })
-  const falling = { steps: [step(0, 1020), step(3, 1016.5)] }
-  assert.equal(M.buildPressure(falling, 0, "en").arrow, "\u2193")
-  assert.equal(M.buildPressure(falling, 0, "en").changeText, "\u22123.5 in 3 h")
-  const flat = { steps: [step(0, 1020), step(3, 1020.4)] }
-  assert.equal(M.buildPressure(flat, 0, "en").arrow, "\u2192")
-  assert.equal(M.buildPressure({ steps: [step(0, 1020), step(3, 1020)] }, 0, "sv").changeText, "\u00b10 på 3 h")
+  assert.deepEqual(M.buildPressure(fc, 3 * 3600000),
+    { value: 1013, change: null, arrow: "", zone: 1, mark: 0.5, edges })
+  assert.equal(M.buildPressure({ steps: [step(0, 1020), step(3, 1016.5)] }, 0).arrow, "\u2193")
+  assert.equal(M.buildPressure({ steps: [step(0, 1020), step(3, 1020.4)] }, 0).arrow, "\u2192")
+  // Zones by the shown value: 1025 is still normal, 999 low.
+  const at = (p) => M.buildPressure({ steps: [step(0, p), step(3, p)] }, 0)
+  assert.equal(at(1025.4).zone, 1)
+  assert.equal(at(1025.6).zone, 2)
+  assert.equal(at(1000).zone, 1)
+  assert.equal(at(999.4).zone, 0)
+  // Past the scale's ends the notch stays at the end.
+  assert.equal(at(960).mark, 0)
+  assert.equal(at(1060).mark, 1)
   // From the fixture: a plausible sea-level pressure.
   const p = M.buildCurrent(alingsas, null, NOW, "sv").pressure
-  assert.ok(p.value > 950 && p.value < 1060 && p.changeText !== "")
+  assert.ok(p.value > 950 && p.value < 1060 && p.arrow !== "")
 })
 
 test("hourly days: 3 h steps, then 6 h steps past the hourly range", () => {

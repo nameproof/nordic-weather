@@ -1099,7 +1099,8 @@ Panel {
               }
             }
 
-            // Wind, humidity, pressure, each with its small print under it.
+            // Wind, humidity, pressure, each with its small print under it:
+            // the gusts, nothing, and a bar for how high the pressure is.
             // They stop short of the panel's edge, leaving the corner to the
             // sky glyph; the gaps between them shrink (14 down to 10) when wide
             // values would otherwise run into the condition.
@@ -1125,7 +1126,7 @@ Panel {
                   { label: root.t.humidity, value: root.view.current.humidity === null ? "—" : root.view.current.humidity + "%", sub: "" },
                   { label: root.t.pressure, value: root.view.current.pressure === null ? "—"
                       : root.view.current.pressure.value + " hPa " + root.view.current.pressure.arrow,
-                    sub: root.view.current.pressure ? root.view.current.pressure.changeText : "" }
+                    sub: "", bar: root.view.current.pressure }
                 ] : []
 
                 Column {
@@ -1155,6 +1156,58 @@ Panel {
                     color: root.dim
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
+                  }
+
+                  // Low, normal and high as three segments, the one the
+                  // pressure is in lit, with a notch at the value. As wide as
+                  // the widest value, so it holds still as the number changes.
+                  Item {
+                    id: pressureBar
+                    readonly property var pressure: statColumn.modelData.bar || null
+                    readonly property int gap: Style.space(2)
+                    readonly property int lowEnd: Math.round(pressure ? pressure.edges[0] * width : 0)
+                    readonly property int highStart: Math.round(pressure ? pressure.edges[1] * width : 0)
+                    visible: !!pressure
+                    width: Math.ceil(pressureWidest.advanceWidth)
+                    height: Math.ceil(captionMetrics.height)
+
+                    TextMetrics {
+                      id: pressureWidest
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.body
+                      text: "0000 hPa \u2192"
+                    }
+                    FontMetrics {
+                      id: captionMetrics
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+
+                    Repeater {
+                      model: pressureBar.pressure ? [
+                        [0, pressureBar.lowEnd - pressureBar.gap / 2],
+                        [pressureBar.lowEnd + pressureBar.gap / 2, pressureBar.highStart - pressureBar.gap / 2],
+                        [pressureBar.highStart + pressureBar.gap / 2, pressureBar.width]
+                      ] : []
+                      Rectangle {
+                        required property var modelData
+                        required property int index
+                        x: Math.round(modelData[0])
+                        width: Math.round(modelData[1]) - x
+                        height: Style.space(3)
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: index === pressureBar.pressure.zone ? Color.accent : root.faint
+                      }
+                    }
+                    Rectangle {
+                      visible: !!pressureBar.pressure
+                      width: Style.space(2)
+                      height: Style.space(8)
+                      x: pressureBar.pressure ? Math.max(0, Math.min(pressureBar.width - width,
+                        Math.round(pressureBar.pressure.mark * pressureBar.width - width / 2))) : 0
+                      anchors.verticalCenter: parent.verticalCenter
+                      color: root.fg
+                    }
                   }
                 }
               }
