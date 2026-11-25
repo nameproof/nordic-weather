@@ -94,6 +94,10 @@ Panel {
     if (!opened) {
       radarOpen = false
       warnUnfolded = ({})
+      // A fade cut short ends on the new value, ready for a quick reopen.
+      tempFade.stop()
+      tempBig.opacity = 1
+      tempBig.shown = tempBig.current
       if (editingLocation) cancelEditingLocation()
     }
     reportViewer()
@@ -1025,8 +1029,35 @@ Panel {
                 }
                 Text {
                   id: tempBig
+                  // The temperature as it stands; one that changes while
+                  // the panel is open (a fresh nowcast just after opening)
+                  // fades over rather than jumping.
+                  readonly property string current: root.view.current ? String(root.view.current.temp) : "—"
+                  property string shown: ""
+                  Component.onCompleted: shown = current
+                  onCurrentChanged: {
+                    if (root.opened && shown !== "—" && current !== "—") {
+                      tempFade.restart()
+                    } else {
+                      tempFade.stop()
+                      opacity = 1
+                      shown = current
+                    }
+                  }
+                  SequentialAnimation {
+                    id: tempFade
+                    NumberAnimation {
+                      target: tempBig; property: "opacity"; to: 0
+                      duration: Style.duration(90); easing.type: Easing.InQuad
+                    }
+                    ScriptAction { script: tempBig.shown = tempBig.current }
+                    NumberAnimation {
+                      target: tempBig; property: "opacity"; to: 1
+                      duration: Style.duration(150); easing.type: Easing.OutQuad
+                    }
+                  }
                   textFormat: Text.PlainText
-                  text: root.view.current ? String(root.view.current.temp) : "—"
+                  text: shown
                   color: root.fg
                   font.family: root.fontFamily
                   // Deliberately outside the Style.font scale, like the glyph.

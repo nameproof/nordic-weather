@@ -97,6 +97,13 @@ Scope {
     viewers = next
   }
 
+  // The pointer is on a bar widget, so its panel may open next: check what
+  // opening would (the nowcast at the open cadence), so a fresh value is
+  // often in before the click.
+  function prepareOpen() {
+    if (!anyOpen) maybeFetch(false, true)
+  }
+
   onAnyOpenChanged: if (anyOpen) {
     openedMs = Date.now()
     locationFile.reload()
@@ -229,7 +236,8 @@ Scope {
     return kind === "lightning" ? lightningEntry : cache[kind]
   }
 
-  function isDue(kind, url, now) {
+  // openSoon: a panel is about to open (prepareOpen).
+  function isDue(kind, url, now, openSoon) {
     var entry = entryFor(kind)
     var failure = failures[kind]
     if (failure && failure.key === url && now < failure.nextMs) return false
@@ -237,12 +245,14 @@ Scope {
     // Sun and moon are keyed by date; one fetch per day is plenty.
     if (kind === "sun" || kind === "moon") return false
     // Nowcast keeps the bar's "now" fresh: every 15 min in the background,
-    // as often as Expires allows (~5 min) while a panel is open. The
+    // as often as Expires allows (~5 min) while a panel is open or about to
+    // be. The
     // minimum gaps also guard against an Expires that is already in the
     // past on arrival (seen from MET's cache), which would otherwise mean a
     // request on every tick.
     if (kind === "nowcast")
-      return now >= Math.max(entry.expiresMs, entry.fetchedMs + (anyOpen ? 2 * 60000 : Model.NOWCAST_BACKGROUND_MS))
+      return now >= Math.max(entry.expiresMs, entry.fetchedMs
+        + (anyOpen || openSoon ? 2 * 60000 : Model.NOWCAST_BACKGROUND_MS))
     // Radar indexes and lightning: only polled while the radar is on screen.
     if (kind === "yrObs" || kind === "yrNow")
       return now >= Math.max(entry.expiresMs, entry.fetchedMs + 2 * 60000)
@@ -253,7 +263,8 @@ Scope {
 
   // force: middle click / IPC refresh. Skips the Expires wait, but still
   // sends If-Modified-Since, so an unchanged forecast costs a 304.
-  function maybeFetch(force) {
+  // openSoon: from prepareOpen (the nowcast at the open cadence).
+  function maybeFetch(force, openSoon) {
     maybeFetchWarnings(force)
     if (!Model.hasCoordinates(location) || !cacheLoaded || offline) return
     var now = Date.now()
@@ -264,7 +275,7 @@ Scope {
       startFetch(moonProc, "moon", urls.moon, isDue("moon", urls.moon, now))
       // A cached 422 (outside radar coverage) has an empty body; forcing won't change that.
       var nowcastCovered = !cache.nowcast || cache.nowcast.key !== urls.nowcast || cache.nowcast.body !== ""
-      startFetch(nowcastProc, "nowcast", urls.nowcast, (force && nowcastCovered) || isDue("nowcast", urls.nowcast, now))
+      startFetch(nowcastProc, "nowcast", urls.nowcast, (force && nowcastCovered) || isDue("nowcast", urls.nowcast, now, openSoon === true))
     }
     if (yrRadarActive && now >= backoffUntil.yr) {
       startFetch(yrObsProc, "yrObs", Model.YR_RADAR_OBS_INDEX, force || isDue("yrObs", Model.YR_RADAR_OBS_INDEX, now))

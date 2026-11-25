@@ -112,6 +112,9 @@ BarWidget {
     dimmed: root.stale
     // The panel is the detail view.
     tooltipText: ""
+    // Hovering usually comes just before a click: fresh values can be on
+    // their way before the panel opens.
+    onTooltipHoveredChanged: if (tooltipHovered && root.service && !root.opened) root.service.prepareOpen()
 
     onPressed: function(b) {
       if (!root.bar) return
