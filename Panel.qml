@@ -1200,8 +1200,10 @@ Panel {
                   }
 
                   // Low, normal and high as three segments, the one the
-                  // pressure is in lit, with a notch at the value. As wide as
-                  // the widest value, so it holds still as the number changes.
+                  // pressure is in lit, with a notch at the value; the greys
+                  // of the day list's range bars, the track a little stronger
+                  // on the lighter hero. As wide as the widest value, so it
+                  // holds still as the number changes.
                   Item {
                     id: pressureBar
                     readonly property var pressure: statColumn.modelData.bar || null
@@ -1236,14 +1238,17 @@ Panel {
                         x: Math.round(modelData[0])
                         width: Math.round(modelData[1]) - x
                         height: Style.space(3)
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: pressureBar.pressure && index === pressureBar.pressure.zone ? Color.accent : root.faint
+                        radius: height / 2
+                        y: Math.round((pressureBar.height - height) / 2)
+                        color: root.fg
+                        opacity: pressureBar.pressure && index === pressureBar.pressure.zone ? 0.6 : 0.14
                       }
                     }
                     Rectangle {
                       visible: !!pressureBar.pressure
                       width: Style.space(2)
                       height: Style.space(8)
+                      radius: width / 2
                       x: pressureBar.pressure ? Math.max(0, Math.min(pressureBar.width - width,
                         Math.round(pressureBar.pressure.mark * pressureBar.width - width / 2))) : 0
                       anchors.verticalCenter: parent.verticalCenter
