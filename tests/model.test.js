@@ -505,37 +505,69 @@ test("hourly rows carry precipitation and wind", () => {
   assert.ok(rows.every((r) => r.wind.arrow.length === 1))
 })
 
-test("long range: one row per day, today first, sane values", () => {
+test("long range: one row per day, sane values", () => {
+  // Today's 12 h blocks all start after midday (it is 14:44), so it has no
+  // daytime block left and is left out.
   const days = M.buildLongRange(alingsas, NOW, 10, "sv")
-  assert.equal(days[0].day, "Idag")
-  assert.equal(days[1].day, "Sön")
-  assert.ok(days.length >= 10)
+  assert.equal(days[0].day, "Sön")
+  assert.equal(days.length, 10)
+  assert.equal(new Set(days.map((d) => d.start)).size, days.length)
   for (const d of days) {
     assert.ok(d.min <= d.max, JSON.stringify(d))
     assert.equal(d.icon.length, 1)
   }
-  // Evening: only night periods remain today, but the overview still shows a day icon.
-  const evening = M.buildLongRange(alingsas, Date.parse("2026-09-26T19:00:00Z"), 1, "sv")[0]
-  assert.equal(evening.day, "Idag")
-  assert.ok(!["\ue32b", "\ue37e"].includes(evening.icon), "night icon in overview")
   const wet = M.buildLongRange(singapore, singapore.steps[0].ms, 10, "en")
   assert.ok(wet.some((d) => d.precip !== ""), "Singapore fixture should have precipitation")
   for (const d of [...days, ...wet]) assert.match(d.precip, /^(|<1 mm|[1-9]\d* mm)$/)
 })
 
 // A day of steps from 08:00 local: [hour, period1 mm, period6 mm] (null for
-// no period of that length).
+// no period of that length). The first step carries the day's 12 h block.
 function precipDay(steps) {
   const base = new Date(2026, 8, 26, 8).getTime()
   const period = (hours, mm) => mm === null ? null
     : { hours, symbol: "rain", details: { precipitation_amount: mm } }
-  return { steps: steps.map(([h, p1, p6]) => ({
+  return { steps: steps.map(([h, p1, p6], i) => ({
     ms: base + h * 3600000,
     instant: { air_temperature: 10 },
     period1: period(1, p1),
-    period6: period(6, p6)
+    period6: period(6, p6),
+    period12: i === 0 ? { hours: 12, symbol: "rain", details: {} } : null
   })) }
 }
+
+// The day icon is MET's 12 h daytime block. On 3 Oct (summer time, steps at
+// 02, 08, 14, 20) the 6 h block 08–14 and the 12 h block 02–14 are cloudy,
+// but the 12 h block 08–20, the one centred nearest midday, is partly cloudy.
+test("long range icon: the 12 h block centred nearest midday", () => {
+  const oct3 = M.buildLongRange(alingsas, NOW, 10, "sv").find((d) => new Date(d.start).getDate() === 3)
+  assert.equal(oct3.icon, M.iconForSymbol("partlycloudy_day"))
+  assert.notEqual(oct3.icon, M.iconForSymbol("cloudy"))
+})
+
+// A winter forecast's later days: steps at 01, 07, 13, 19 local (00, 06, 12,
+// 18 UTC), each [hour, 6 h symbol, 12 h symbol or null], over 1–2 Dec.
+function winterSteps(steps) {
+  const base = new Date(2026, 11, 1, 0).getTime()
+  const period = (hours, symbol) => symbol ? { hours, symbol, details: { precipitation_amount: 0 } } : null
+  return { steps: steps.map(([h, s6, s12]) => ({
+    ms: base + h * 3600000,
+    instant: { air_temperature: 3 },
+    period1: null,
+    period6: period(6, s6),
+    period12: period(12, s12)
+  })) }
+}
+
+test("long range icon in winter: 07–19; a day without a daytime block is left out", () => {
+  // 1 Dec: rain in the morning, a drier afternoon; MET's 07–19 says light rain.
+  // 2 Dec: the forecast ends with the 01–07 block, so no daytime block.
+  const fc = winterSteps([[1, "cloudy", "cloudy"], [7, "rain", "lightrain"], [13, "cloudy", "cloudy"],
+                          [19, "cloudy", null], [25, "cloudy", null], [31, null, null]])
+  const days = M.buildLongRange(fc, fc.steps[0].ms, 10, "en")
+  assert.equal(days.length, 1)
+  assert.equal(days[0].icon, M.iconForSymbol("lightrain_day"))
+})
 
 test("long range precipitation does not double count overlapping periods", () => {
   // A 6 h period at 08 covers the hourly ones at 09–13; 14 is past it.

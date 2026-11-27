@@ -1376,7 +1376,11 @@ function buildHourlyDays(forecast, nowMs, hourStep, dayCount, lang) {
 
 // One row per local day. Precipitation sums non-overlapping periods (1 h
 // where available, then 6 h). Temperatures span instants plus 6-hour
-// min/max. The icon is the 6-hour symbol closest to local noon.
+// min/max. The icon is MET's 12-hour symbol for the daytime: of the 12 h
+// blocks inside the day, the one centred nearest midday (in Sweden 07–19 in
+// winter and 08–20 in summer, as MET's later steps are at 00, 06, 12 and
+// 18 UTC). A day without one (the forecast ends before its daytime) is left
+// out.
 // Days from the local day start `fromStart` on (today when left out).
 function buildLongRange(forecast, nowMs, dayCount, lang, fromStart) {
   var todayStart = localDayStart(nowMs, 0)
@@ -1387,8 +1391,10 @@ function buildLongRange(forecast, nowMs, dayCount, lang, fromStart) {
   function dayFor(ms) {
     var key = localDateKey(ms)
     if (!byDay[key]) {
-      byDay[key] = { start: localDayStart(ms, 0), min: Infinity, max: -Infinity,
-                     precipTenths: 0, hasPeriod: false, noon: null, noonDist: Infinity }
+      var d = new Date(ms)
+      byDay[key] = { start: localDayStart(ms, 0), end: localDayStart(ms, 1),
+                     midday: new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12).getTime(),
+                     min: Infinity, max: -Infinity, precipTenths: 0, symbol: "", symbolDist: Infinity }
       order.push(key)
     }
     return byDay[key]
@@ -1405,8 +1411,12 @@ function buildLongRange(forecast, nowMs, dayCount, lang, fromStart) {
       var d6 = s.period6.details
       if (isNum(d6.air_temperature_min)) day.min = Math.min(day.min, d6.air_temperature_min)
       if (isNum(d6.air_temperature_max)) day.max = Math.max(day.max, d6.air_temperature_max)
-      var dist = Math.abs(localHour(s.ms) + 3 - 12)  // centre of the 6 h window vs noon
-      if (dist < day.noonDist) { day.noonDist = dist; day.noon = s.period6.symbol }
+    }
+
+    // In real time, so half-hour zones and clock changes are measured right.
+    if (s.period12 && s.period12.symbol && s.ms + 12 * HOUR_MS <= day.end) {
+      var dist = Math.abs(s.ms + 6 * HOUR_MS - day.midday)  // centre of the 12 h block vs midday
+      if (dist < day.symbolDist) { day.symbolDist = dist; day.symbol = s.period12.symbol }
     }
 
     var period = s.period1 || s.period6
@@ -1414,7 +1424,6 @@ function buildLongRange(forecast, nowMs, dayCount, lang, fromStart) {
       var amount = period.details.precipitation_amount
       // In whole tenths, MET's precision, so the sum is exact.
       if (isNum(amount)) day.precipTenths += Math.round(amount * 10)
-      day.hasPeriod = true
       coveredUntil = s.ms + period.hours * HOUR_MS
     }
   }
@@ -1422,13 +1431,13 @@ function buildLongRange(forecast, nowMs, dayCount, lang, fromStart) {
   var out = []
   for (var k = 0; k < order.length && out.length < dayCount; k++) {
     var entry = byDay[order[k]]
-    if (!entry.hasPeriod || !isFinite(entry.min)) continue
+    if (!entry.symbol || !isFinite(entry.min)) continue
     if (isNum(fromStart) && entry.start < fromStart) continue
     out.push({
       start: entry.start,
       day: dayShortName(entry.start, todayStart, lang),
-      // A day overview reads as daytime even when only night periods are left.
-      icon: iconForSymbol(splitSymbol(entry.noon || "").base + "_day"),
+      // The day variant: the row stands for the day.
+      icon: iconForSymbol(splitSymbol(entry.symbol).base + "_day"),
       min: roundTemp(entry.min),
       max: roundTemp(entry.max),
       // In whole millimetres as the hourly rows are ("<1 mm" for a trace).
