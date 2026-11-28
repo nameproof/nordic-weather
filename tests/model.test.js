@@ -325,6 +325,8 @@ test("moon illumination", () => {
 })
 
 test("moon phase advances between days", () => {
+  // MET's phase is for the start of the day's interval.
+  assert.equal(moon.refMs, Date.parse("2026-09-25T23:09:00Z"))
   const today = M.moonPhaseAt(moon, moon.refMs)
   const tomorrow = M.moonPhaseAt(moon, moon.refMs + 86400000)
   assert.ok(Math.abs(today - 170.8) < 0.1)
@@ -387,12 +389,21 @@ test("forecast parsing keeps periods", () => {
   assert.ok(lastHourly.ms > NOW + 48 * 3600000)
 })
 
-test("current conditions use the step nearest now", () => {
+test("current conditions: values from the nearest step, the symbol from the hour now is in", () => {
   const c = M.buildCurrent(alingsas, null, NOW, "sv")
   const nearest = alingsas.steps.find((s) => s.ms === Date.parse("2026-09-26T13:00:00Z"))
+  const hour = alingsas.steps.find((s) => s.ms === Date.parse("2026-09-26T12:00:00Z"))
   assert.equal(c.temp, Math.round(nearest.instant.air_temperature))
-  assert.equal(c.description, M.describeSymbol(nearest.period1.symbol, "sv"))
+  assert.equal(c.description, M.describeSymbol(hour.period1.symbol, "sv"))
   assert.equal(c.wind.dirLabel, M.windCompass(nearest.instant.wind_from_direction, "sv"))
+  // 18:31, before the 18:58 sunset: the 18–19 hour is clear day; the
+  // nearest step's (19–20) is clear night.
+  // The values stay the nearest step's (19:00: 13°, wind from 255°; the
+  // 18:00 step has 14° and 261°).
+  const evening = M.buildCurrent(alingsas, null, Date.parse("2026-09-26T16:31:00Z"), "sv")
+  assert.equal(evening.icon, M.iconForSymbol("clearsky_day"))
+  assert.equal(evening.temp, 13)
+  assert.equal(evening.wind.dirDeg, 255)
 })
 
 test("current conditions prefer a fresh nowcast", () => {
@@ -460,11 +471,12 @@ test("hourly days: 3 h steps, then 6 h steps past the hourly range", () => {
   const later = M.buildHourlyDays(allHourly, NOW, 3, 3, "sv")
   assert.equal(later[1].sixHour, false)
   assert.equal(later[2].sixHour, true)
-  assert.deepEqual(later[2].rows.map((r) => r.hour), ["02", "08", "14", "20"])
+  assert.deepEqual(later[2].rows.map((r) => r.hour), ["02–08", "08–14", "14–20", "20–02"])
   // Hourly data runs out on Monday evening, so all of Monday is 6-hour rows.
   assert.equal(days[1].sixHour, false)
   assert.equal(days[2].sixHour, true)
-  assert.deepEqual(days[2].rows.map((r) => r.hour), ["02", "08", "14", "20"])
+  // A 6-hour row names its span.
+  assert.deepEqual(days[2].rows.map((r) => r.hour), ["02–08", "08–14", "14–20", "20–02"])
   assert.ok(days[2].rows.every((r) => r.periodHours === 6))
   // The 6-hour row uses the 6-hour period even where hourly data exists.
   const mon02 = alingsas.steps.find((s) => s.ms === Date.parse("2026-09-28T00:00:00Z"))
@@ -507,10 +519,12 @@ test("hourly rows carry precipitation and wind", () => {
 
 test("long range: one row per day, sane values", () => {
   // Today's 12 h blocks all start after midday (it is 14:44), so it has no
-  // daytime block left and is left out.
-  const days = M.buildLongRange(alingsas, NOW, 10, "sv")
+  // daytime block left and is left out. The forecast ends on 6 Oct at 14:00,
+  // so that day isn't whole and is left out too: Sunday to Monday 5 Oct.
+  const days = M.buildLongRange(alingsas, NOW, 12, "sv")
   assert.equal(days[0].day, "Sön")
-  assert.equal(days.length, 10)
+  assert.equal(days.length, 9)
+  assert.equal(new Date(days[days.length - 1].start).getDate(), 5)
   assert.equal(new Set(days.map((d) => d.start)).size, days.length)
   for (const d of days) {
     assert.ok(d.min <= d.max, JSON.stringify(d))
@@ -522,7 +536,8 @@ test("long range: one row per day, sane values", () => {
 })
 
 // A day of steps from 08:00 local: [hour, period1 mm, period6 mm] (null for
-// no period of that length). The first step carries the day's 12 h block.
+// no period of that length). The first step carries the day's 12 h block; a
+// dry 6 h period from 18:00 takes the data to midnight.
 function precipDay(steps) {
   const base = new Date(2026, 8, 26, 8).getTime()
   const period = (hours, mm) => mm === null ? null
@@ -533,7 +548,8 @@ function precipDay(steps) {
     period1: period(1, p1),
     period6: period(6, p6),
     period12: i === 0 ? { hours: 12, symbol: "rain", details: {} } : null
-  })) }
+  })).concat([{ ms: new Date(2026, 8, 26, 18).getTime(), instant: { air_temperature: 10 },
+    period1: null, period6: period(6, 0), period12: null }]) }
 }
 
 // The day icon is MET's 12 h daytime block. On 3 Oct (summer time, steps at
@@ -573,6 +589,15 @@ test("long range precipitation does not double count overlapping periods", () =>
   // A 6 h period at 08 covers the hourly ones at 09–13; 14 is past it.
   const fc = precipDay([[0, null, 6], [1, 1, null], [2, 1, null], [3, 1, null], [4, 1, null], [5, 1, null], [6, 1, null]])
   assert.equal(M.buildLongRange(fc, fc.steps[0].ms, 1, "en")[0].precip, "7 mm")
+})
+
+test("long range: a day is whole when either period of its last step reaches midnight", () => {
+  const fc = precipDay([[0, 1, null]])
+  const last = fc.steps[fc.steps.length - 1]
+  last.period1 = { hours: 1, symbol: "cloudy", details: { precipitation_amount: 0 } }
+  assert.equal(M.buildLongRange(fc, fc.steps[0].ms, 1, "en").length, 1)
+  last.period6 = null
+  assert.equal(M.buildLongRange(fc, fc.steps[0].ms, 1, "en").length, 0)
 })
 
 test("long range precipitation: the day's sum in whole millimetres", () => {

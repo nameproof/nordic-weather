@@ -404,8 +404,8 @@ Scope {
 
   // Yellow/orange/red weather warnings for the location (Model.js, "weather
   // warnings"). Only the panel shows them, so they are checked only while
-  // one is open: on opening when the last check is 10+ min old, then every
-  // 15 min while it stays open; nothing in the background or at startup.
+  // one is open (warnDue for how often); nothing in the background or at
+  // startup.
   // Each check is conditional (ETag / Last-Modified), so an unchanged feed
   // costs a 304. The parsed sources and their validators live in
   // warnings.json, written only when a source changes; when each was last
@@ -460,11 +460,16 @@ Scope {
     return { sources: sources, providers: providers, latitude: location.latitude, longitude: location.longitude }
   }
 
+  // SMHI's terms allow at most 5 minutes between a warning being published
+  // and shown: on opening when the last check is 3+ min old, then every 3
+  // min while open, whatever Expires says (the minute tick and the request
+  // stay within 5). The others: on opening when 10+ min old, then every 15.
   function warnDue(kind, url, now, force) {
     var failure = failures[kind]
     if (failure && failure.key === url && now < failure.nextMs) return false
     var checked = warnChecked[kind]
     if (force || !checked || checked.key !== url) return true
+    if (kind === "warnSmhi") return now >= checked.ms + 3 * 60000
     var gap = now - openedMs < 2 * 60000 ? 10 * 60000 : 15 * 60000
     return now >= Math.max(checked.expiresMs, checked.ms + gap)
   }

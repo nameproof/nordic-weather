@@ -320,11 +320,12 @@ Panel {
 
   // Column widths for the hourly table, shared by every row.
   readonly property int hourRowHeight: Style.space(20)
-  readonly property int colHour: Style.space(26)
+  // The hour fits a 6 h row's span ("01–07").
+  readonly property int colHour: Style.space(36)
   readonly property int colIcon: Style.space(24)
   readonly property int colTemp: Style.space(40)
   readonly property int colPop: Style.space(40)
-  readonly property int colAmount: Style.space(92)
+  readonly property int colAmount: Style.space(82)
   readonly property int pieSize: Style.space(12)
   // The hero's sky glyph (skyClip): how faint it is, the same to the eye in
   // every theme (Model.faintGlyphAlpha), and the room the values leave it.
@@ -516,7 +517,8 @@ Panel {
       Text {
         width: parent.width
         textFormat: Text.PlainText
-        text: [band.modelData.area, band.modelData.provider].filter(function(t) { return t !== "" }).join(" · ")
+        text: [band.modelData.area, [band.modelData.provider, band.modelData.published].filter(function(t) { return t !== "" }).join(" ")]
+          .filter(function(t) { return t !== "" }).join(" · ")
         wrapMode: Text.Wrap
         color: root.faint
         font.family: root.fontFamily
@@ -1766,7 +1768,7 @@ Panel {
                         width: root.colAmount
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
-                        text: hourRow.modelData.precip.text + (hourRow.modelData.precip.text !== "" && hourRow.modelData.periodHours === 6 ? "/6" + root.t.hour : "")
+                        text: hourRow.modelData.precip.text
                         color: root.fg
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.bodySmall

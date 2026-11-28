@@ -35,7 +35,7 @@ var NOWCAST_BACKGROUND_MS = 15 * 60000
 //             Qt.locale().name wins; English is the fallback)
 //   dayDate:  a day's date in titles ({day}; {month} from months, or
 //             {monthNumber} 1–12)
-//   hour:     the hour unit in short texts ("−1 h", "/6h")
+//   hour:     the hour unit in short texts ("−1 h")
 //   geocode:  language code for place search (Open-Meteo)
 //   precip:   precipitation descriptions (describeSymbol): nouns per kind as
 //             [plain, showers], the light/heavy words to put before them
@@ -994,9 +994,12 @@ function parseMoon(text, dateMs) {
   var data = parseJson(text)
   var p = data && data.properties
   if (!p || !isNum(p.moonphase) || p.moonphase < 0 || p.moonphase > 360) return null
+  // MET gives the phase at the start of the day's interval.
+  var interval = data.when && Array.isArray(data.when.interval) ? data.when.interval : []
+  var startMs = parseIsoMs(interval[0])
   return {
     phaseDeg: p.moonphase,
-    refMs: localDayStart(dateMs, 0) + 12 * HOUR_MS
+    refMs: isNum(startMs) ? startMs : localDayStart(dateMs, 0)
   }
 }
 
@@ -1243,11 +1246,23 @@ function buildPressure(forecast, nowMs) {
   }
 }
 
+// The 1-hour forecast block `nowMs` falls in, or null.
+function hourPeriodAt(steps, nowMs) {
+  for (var i = steps.length - 1; i >= 0; i--) {
+    var s = steps[i]
+    if (s.period1 && s.ms <= nowMs && nowMs < s.ms + HOUR_MS) return s.period1
+  }
+  return null
+}
+
+// Values from the nearest step; the symbol from the hour now is in (the
+// nearest step's own period when there is none), so from half past it still
+// describes the present rather than the next hour.
 function buildCurrent(forecast, nowcast, nowMs, lang) {
   var step = nearestStep(forecast.steps, nowMs)
   if (!step) return null
   var d = step.instant
-  var period = stepPeriod(step)
+  var period = hourPeriodAt(forecast.steps, nowMs) || stepPeriod(step)
   var symbol = period ? period.symbol : ""
 
   var values = {
@@ -1300,7 +1315,9 @@ function buildRow(step, lang, sixHour) {
   var probability = isNum(pd.probability_of_precipitation) ? Math.round(pd.probability_of_precipitation) : null
   return {
     ms: step.ms,
-    hour: pad2(localHour(step.ms)),
+    // A 6 h row names its span ("01–07"); other rows are a moment.
+    hour: period && period.hours === 6 ? pad2(localHour(step.ms)) + "–" + pad2(localHour(step.ms + 6 * HOUR_MS))
+      : pad2(localHour(step.ms)),
     periodHours: period ? period.hours : 1,
     icon: iconForSymbol(period ? period.symbol : ""),
     description: describeSymbol(period ? period.symbol : "", lang),
@@ -1379,14 +1396,21 @@ function buildHourlyDays(forecast, nowMs, hourStep, dayCount, lang) {
 // min/max. The icon is MET's 12-hour symbol for the daytime: of the 12 h
 // blocks inside the day, the one centred nearest midday (in Sweden 07–19 in
 // winter and 08–20 in summer, as MET's later steps are at 00, 06, 12 and
-// 18 UTC). A day without one (the forecast ends before its daytime) is left
-// out.
+// 18 UTC). A day without one, or that the forecast doesn't cover to its
+// end (the last day, cut off part-way), is left out.
 // Days from the local day start `fromStart` on (today when left out).
 function buildLongRange(forecast, nowMs, dayCount, lang, fromStart) {
   var todayStart = localDayStart(nowMs, 0)
   var byDay = {}
   var order = []
   var coveredUntil = -Infinity
+  // Where the forecast's periods end: a day ending later is cut off.
+  var dataEnd = -Infinity
+  for (var e = 0; e < forecast.steps.length; e++) {
+    var st = forecast.steps[e]
+    if (st.period1) dataEnd = Math.max(dataEnd, st.ms + HOUR_MS)
+    if (st.period6) dataEnd = Math.max(dataEnd, st.ms + 6 * HOUR_MS)
+  }
 
   function dayFor(ms) {
     var key = localDateKey(ms)
@@ -1431,7 +1455,7 @@ function buildLongRange(forecast, nowMs, dayCount, lang, fromStart) {
   var out = []
   for (var k = 0; k < order.length && out.length < dayCount; k++) {
     var entry = byDay[order[k]]
-    if (!entry.symbol || !isFinite(entry.min)) continue
+    if (!entry.symbol || !isFinite(entry.min) || entry.end > dataEnd) continue
     if (isNum(fromStart) && entry.start < fromStart) continue
     out.push({
       start: entry.start,
@@ -1653,8 +1677,11 @@ var COUNTRY_MARGIN_KM = 1
 // A point outside every outline (an outer island the source data lacks, a
 // fjord shore the simplified coast cuts off) goes to the nearest country
 // this close, and to any other within the margin of that distance; open sea
-// further out gets no warnings.
-var COUNTRY_SNAP_KM = 30
+// further out gets no warnings. Røst, Norway's outermost inhabited island,
+// is 43 km out; Tallinn is 64 km from Finland and stays out. Places across
+// the Russian border (Sortavala, 33 km) are in reach, which is harmless:
+// FMI's warnings are matched against their own areas.
+var COUNTRY_SNAP_KM = 50
 
 function metAlertsUrl(location, lang) {
   return MET_BASE + "/metalerts/2.0/current.json?" + coordQuery(location)
@@ -1827,6 +1854,8 @@ function parseSmhiWarnings(text) {
         endMs: isNum(endMs) ? endMs : null,
         areas: [{ name: warningTexts(area.areaName, langs), polygons: polygons }]
       })
+      var published = parseIsoMs(area.published)
+      if (isNum(published)) warnings[warnings.length - 1].publishedMs = published
     }
   }
   return { warnings: warnings }
@@ -2054,7 +2083,7 @@ function sameFmiIds(a, b) {
 // warnings.json in the cache folder: the parsed sources with the validators
 // for their next check, written only when a source changes.
 //   { version, sources: { smhi|met|fmi: { key, etag, lastModified, warnings, ids? } } }
-var WARNING_STORE_VERSION = 1
+var WARNING_STORE_VERSION = 2
 
 function warningStoreText(sources) {
   return JSON.stringify({ version: WARNING_STORE_VERSION, sources: sources }) + "\n"
@@ -2120,8 +2149,25 @@ function storedWarning(w, budget) {
     }
     areas.push({ name: storedTexts(area.name), polygons: polygons })
   }
-  return { id: w.id, level: w.level, title: storedTexts(w.title), advice: storedTexts(w.advice),
-           startMs: w.startMs, endMs: w.endMs, areas: areas }
+  var out = { id: w.id, level: w.level, title: storedTexts(w.title), advice: storedTexts(w.advice),
+              startMs: w.startMs, endMs: w.endMs, areas: areas }
+  // As parsed: only SMHI's warnings have it.
+  if (plausibleTime(w.publishedMs)) out.publishedMs = w.publishedMs
+  return out
+}
+
+// When a warning was published: "14:05" today, "tis 14:05" in the past
+// week, its date ("3 nov") before that.
+function publishedClock(ms, nowMs, lang) {
+  var s = strings(lang)
+  var d = new Date(ms)
+  var days = Math.round((localDayStart(nowMs) - localDayStart(ms)) / DAY_MS)
+  if (days <= 0) return localClock(ms)
+  if (days < 7) {
+    var day = s.weekdaysShort[d.getDay()]
+    return (lang === "en" ? day : day.toLowerCase()) + " " + localClock(ms)
+  }
+  return fill(s.dayDate, { day: d.getDate(), month: s.months[d.getMonth()], monthNumber: d.getMonth() + 1 })
 }
 
 // "18", "18:30", or with the weekday when it isn't today ("sön 06").
@@ -2137,7 +2183,7 @@ function warningClock(ms, nowMs, lang) {
 // The band's rows: warnings covering the point that haven't ended, worst
 // first, then soonest. sources: { smhi, met, fmi } parsed sources (met only
 // when it is for this point); providers: which of them apply here.
-//   → [{ id, level, label, title, when, advice, area, provider, key }]
+//   → [{ id, level, label, title, when, advice, area, provider, published, key }]
 // (key: content key for the panel's list, as addListKeys)
 function buildWarnings(input, nowMs, lang) {
   if (!input || !input.sources || !Array.isArray(input.providers)) return []
@@ -2168,6 +2214,8 @@ function buildWarnings(input, nowMs, lang) {
         advice: warningTextFor(w.advice, lang),
         area: warningTextFor(area.name, lang),
         provider: WARNING_PROVIDER_NAMES[provider],
+        // SMHI's publication time, which its terms ask to be shown.
+        published: isNum(w.publishedMs) ? publishedClock(w.publishedMs, nowMs, lang) : "",
         startMs: isNum(w.startMs) ? w.startMs : 0
       })
     }
@@ -2968,6 +3016,7 @@ if (typeof module !== "undefined") {
     sameFmiIds: sameFmiIds,
     MAX_FMI_ENTRIES: MAX_FMI_ENTRIES,
     buildWarnings: buildWarnings,
+    publishedClock: publishedClock,
     skyColor: skyColor,
     faintGlyphAlpha: faintGlyphAlpha,
     warningStoreText: warningStoreText,

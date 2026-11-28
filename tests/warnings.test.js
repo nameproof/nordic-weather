@@ -25,6 +25,9 @@ test("warnings: the provider follows the country, both near a shared border", ()
   assert.equal(at(57.64, 18.29), "SE")      // Visby
   assert.equal(at(69.047, 20.79), "FI")     // Kilpisjärvi
   assert.equal(at(59.31, 4.88), "NO")       // Utsira, an island the outlines lack
+  assert.equal(at(67.518, 12.119), "NO")    // Røst, 43 km past the outlines
+  assert.equal(at(66.497, 12.09), "NO")     // Træna
+  assert.equal(at(59.437, 24.745), "")      // Tallinn, 64 km from Finland
   assert.equal(at(55.68, 12.57), "")        // Copenhagen: Denmark has no provider
   assert.equal(at(52.52, 13.4), "")         // Berlin
   assert.equal(at(57.0, 3.0), "")           // the North Sea
@@ -34,6 +37,7 @@ test("warnings: the provider follows the country, both near a shared border", ()
 test("warnings: SMHI, yellow and up on land, never Meddelande or sea", () => {
   const area = (id, level, extra) => Object.assign({
     id, warningLevel: { code: level }, approximateStart: iso(hours(-1)), approximateEnd: iso(hours(5)),
+    published: iso(hours(-2)),
     areaName: { sv: "Västra Götalands län", en: "Västra Götaland County" },
     eventDescription: { sv: "Mycket kraftiga vindbyar", en: "Very strong gusts" },
     descriptions: [{ title: { code: "AFFECT" }, text: { sv: "Undvik skogen.", en: "Avoid forests." } }],
@@ -61,6 +65,8 @@ test("warnings: SMHI, yellow and up on land, never Meddelande or sea", () => {
     area(52, "ORANGE")] }]))
   const rows = M.buildWarnings({ sources: { smhi: phases }, providers: ["smhi"], latitude: 57.93, longitude: 12.53 }, NOW, "sv")
   assert.deepEqual(rows.map((r) => [r.id, r.level]), [["smhi:5:52", 2], ["smhi:5:51", 1]])
+  // SMHI's publication time, shown by the source as its terms ask.
+  assert.equal(rows[0].published, "09:00")
   assert.deepEqual(M.parseSmhiWarnings("[]").warnings, [])
 })
 
@@ -222,14 +228,16 @@ test("warnings: the band's rows, worst first, ended ones gone", () => {
 test("warnings: the stored sources survive a round trip; other versions are ignored", () => {
   const sources = { smhi: { key: M.SMHI_WARNINGS_URL, etag: "W/\"1\"", lastModified: "", warnings: [] } }
   assert.deepEqual(M.parseWarningStore(M.warningStoreText(sources)), sources)
+  // Another version's store is ignored whole, so it is fetched again.
   assert.deepEqual(M.parseWarningStore(JSON.stringify({ version: 0, sources })), {})
-  assert.deepEqual(M.parseWarningStore(JSON.stringify({ version: 1, sources: { smhi: { key: 1 }, x: {} } })), {})
+  assert.deepEqual(M.parseWarningStore(JSON.stringify({ version: 1, sources })), {})
+  assert.deepEqual(M.parseWarningStore(JSON.stringify({ version: 2, sources: { smhi: { key: 1 }, x: {} } })), {})
   assert.deepEqual(M.parseWarningStore("nope"), {})
   // A source holding a warning of any other shape, or malformed fields, is
   // left out whole, validators included, so it is fetched again in full.
   const ring = [12.3, 57.8, 12.8, 57.8, 12.8, 58.1, 12.3, 57.8]
   const ok = { id: "smhi:1:2", level: 2, title: { sv: "Vind" }, advice: {}, startMs: null, endMs: hours(5),
-    areas: [{ name: { sv: "Län" }, polygons: [[ring]] }] }
+    publishedMs: hours(-2), areas: [{ name: { sv: "Län" }, polygons: [[ring]] }] }
   const stored = (warnings, extra) => M.warningStoreText({ smhi: Object.assign({ key: "k", etag: "", lastModified: "", warnings }, extra) })
   assert.deepEqual(M.parseWarningStore(stored([ok, { ...ok, title: { sv: { toString: 1 }, __proto__: "x" } }])).smhi.warnings,
     [ok, { ...ok, title: {} }])
@@ -248,6 +256,17 @@ test("warnings: the stored sources survive a round trip; other versions are igno
   assert.deepEqual(M.parseWarningStore(stored([ok], { ids: [{ toString: 1 }] })), {})
   const rows = M.buildWarnings({ sources: M.parseWarningStore(stored([ok])), providers: ["smhi"], latitude: 57.93, longitude: 12.53 }, NOW, "sv")
   assert.deepEqual(rows.map((r) => r.id), ["smhi:1:2"])
+  // A warning without a publication time (MET's, FMI's) comes back exactly
+  // as stored, so an unchanged feed doesn't count as a change.
+  const { publishedMs, ...unpublished } = ok
+  assert.deepEqual(M.parseWarningStore(stored([unpublished])).smhi.warnings, [unpublished])
+})
+
+test("warnings: the publication time, today, in the past week, or its date", () => {
+  assert.equal(M.publishedClock(hours(-2), NOW, "sv"), "09:00")
+  assert.equal(M.publishedClock(Date.parse("2026-11-10T13:05:00Z"), NOW, "sv"), "tis 14:05")
+  assert.equal(M.publishedClock(Date.parse("2026-11-10T13:05:00Z"), NOW, "en"), "Tue 14:05")
+  assert.equal(M.publishedClock(Date.parse("2026-11-03T08:57:00Z"), NOW, "sv"), "3 nov")
 })
 
 test("warnings: conditional requests and their services", () => {
