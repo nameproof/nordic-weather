@@ -1396,7 +1396,7 @@ function buildHourlyDays(forecast, nowMs, hourStep, dayCount, lang) {
 // min/max. The icon is MET's 12-hour symbol for the daytime: of the 12 h
 // blocks inside the day, the one centred nearest midday (in Sweden 07–19 in
 // winter and 08–20 in summer, as MET's later steps are at 00, 06, 12 and
-// 18 UTC). A day without one, or that the forecast doesn't cover to its
+// 18 UTC), the later of two as near (Finnish summer time: 09–21, not 03–15). A day without one, or that the forecast doesn't cover to its
 // end (the last day, cut off part-way), is left out.
 // Days from the local day start `fromStart` on (today when left out).
 function buildLongRange(forecast, nowMs, dayCount, lang, fromStart) {
@@ -1440,7 +1440,8 @@ function buildLongRange(forecast, nowMs, dayCount, lang, fromStart) {
     // In real time, so half-hour zones and clock changes are measured right.
     if (s.period12 && s.period12.symbol && s.ms + 12 * HOUR_MS <= day.end) {
       var dist = Math.abs(s.ms + 6 * HOUR_MS - day.midday)  // centre of the 12 h block vs midday
-      if (dist < day.symbolDist) { day.symbolDist = dist; day.symbol = s.period12.symbol }
+      // Steps are in time order, so on a tie the later block wins.
+      if (dist <= day.symbolDist) { day.symbolDist = dist; day.symbol = s.period12.symbol }
     }
 
     var period = s.period1 || s.period6

@@ -591,6 +591,28 @@ test("long range precipitation does not double count overlapping periods", () =>
   assert.equal(M.buildLongRange(fc, fc.steps[0].ms, 1, "en")[0].precip, "7 mm")
 })
 
+// A summer day in Finland (UTC+3): MET's later steps at 03, 09, 15, 21
+// local. The 03–15 and 09–21 blocks are both centred 3 h from midday; the
+// later, daytime one gives the icon. Needs its own zone, so it runs node.
+test("long range icon: a tie goes to the later block (Finnish summer time)", () => {
+  const script = `
+    const M = require(${JSON.stringify(require.resolve("./load-model.js"))})
+    const base = Date.parse("2026-07-14T00:00:00Z")
+    const steps = []
+    for (let i = 0; i < 12; i++) {
+      const ms = base + i * 6 * 3600000, local = new Date(ms).getHours()
+      steps.push({ ms, instant: { air_temperature: 15 }, period1: null,
+        period6: { hours: 6, symbol: "cloudy", details: { precipitation_amount: 0 } },
+        period12: { hours: 12, symbol: local === 9 ? "fair_day" : "rain", details: {} } })
+    }
+    const start = new Date(2026, 6, 15).getTime()
+    const day = M.buildLongRange({ steps }, start, 1, "en", start)[0]
+    process.stdout.write(day.icon === M.iconForSymbol("fair_day") ? "09-21" : "other")`
+  const out = require("node:child_process").execFileSync(process.execPath, ["-e", script],
+    { env: { ...process.env, TZ: "Europe/Helsinki" }, encoding: "utf8" })
+  assert.equal(out, "09-21")
+})
+
 test("long range: a day is whole when either period of its last step reaches midnight", () => {
   const fc = precipDay([[0, 1, null]])
   const last = fc.steps[fc.steps.length - 1]
