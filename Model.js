@@ -2834,6 +2834,17 @@ function isRadarFrameFile(name) {
   return typeof name === "string" && /^f_[A-Za-z0-9_-]+\.png$/.test(name)
 }
 
+// Deletes composed frames by name from the tiles folder dir, behind the
+// same guard as composing them (cacheGuardScript), so a folder linked
+// elsewhere since startup is left alone.
+function frameRemoveCommand(dir, names) {
+  var script = 'set -euo pipefail\n'
+    + 'dir=$1; cache=${dir%/*}; shift\n'
+    + cacheGuardScript()
+    + 'for f in "$@"; do rm -f -- "$dir/$f"; done\n'
+  return ["bash", "-c", script, "bash", String(dir)].concat((names || []).filter(isRadarFrameFile))
+}
+
 // A file:// URL for an absolute path, each segment encoded, so a "#" or "?"
 // in a folder name stays part of the path.
 function fileUrl(path) {
@@ -3095,6 +3106,7 @@ if (typeof module !== "undefined") {
     mapViewKey: mapViewKey,
     radarFrameFile: radarFrameFile,
     isRadarFrameFile: isRadarFrameFile,
+    frameRemoveCommand: frameRemoveCommand,
     fileUrl: fileUrl,
     frameComposeSpecs: frameComposeSpecs,
     frameComposeCommand: frameComposeCommand,

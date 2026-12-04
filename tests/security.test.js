@@ -156,6 +156,18 @@ test("cache setup, downloads and composition refuse linked roots or tiles folder
     assert.equal(execute(M.cacheSetupCommand(own, path.join(dir, "settings"))).status, 0)
     assert.equal(fs.readFileSync(path.join(own, "cache.json"), "utf8"), "{}")    // a real file stays
     fs.mkdirSync(path.join(own, "warnings.json"))
+    // Frames are deleted by name, behind the same guard: not through a
+    // tiles folder linked elsewhere, and only composed frames.
+    const plain = path.join(dir, "plain"), plainTiles = path.join(plain, "tiles")
+    fs.mkdirSync(plainTiles, { recursive: true })
+    for (const name of ["f_a.png", "r_b.png"]) fs.writeFileSync(path.join(plainTiles, name), "x")
+    assert.equal(execute(M.frameRemoveCommand(plainTiles, ["f_a.png", "r_b.png", "../x"])).status, 0)
+    assert.deepEqual(fs.readdirSync(plainTiles), ["r_b.png"])
+    fs.writeFileSync(path.join(outside, "f_c.png"), "keep")
+    const removal = execute(M.frameRemoveCommand(path.join(linkedTiles, "tiles"), ["f_c.png"]))
+    assert.notEqual(removal.status, 0)
+    assert.equal(fs.readFileSync(path.join(outside, "f_c.png"), "utf8"), "keep")
+
     const refused = execute(M.cacheSetupCommand(own, path.join(dir, "settings")))
     assert.notEqual(refused.status, 0)
     assert.match(refused.stderr, /refusing .*warnings.json, not a file/)

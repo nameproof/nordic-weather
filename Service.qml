@@ -826,8 +826,7 @@ Scope {
     }
     yrRepairCount++
     console.warn("nordic-weather: radar frame images failed to load, making them again (" + yrRepairCount + "/3)")
-    var paths = (files || []).filter(Model.isRadarFrameFile).map(function(name) { return tilesDir + "/" + name })
-    frameRemoveProc.command = ["rm", "-f", "--"].concat(paths)
+    frameRemoveProc.command = Model.frameRemoveCommand(tilesDir, files)
     frameRemoveProc.running = true
   }
   Process {
