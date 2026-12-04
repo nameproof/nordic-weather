@@ -140,6 +140,25 @@ test("cache setup, downloads and composition refuse linked roots or tiles folder
     const safeRoot = path.join(parent, "plugin")
     assert.equal(execute(M.cacheSetupCommand(safeRoot, path.join(dir, "settings"))).status, 0)
     assert.ok(fs.statSync(path.join(safeRoot, "tiles")).isDirectory())
+
+    // A cache file that is a link is removed, not written through; its
+    // target is untouched. A cache file that is a folder refuses the cache.
+    const own = path.join(dir, "own"), target = path.join(dir, "elsewhere.txt")
+    fs.mkdirSync(own)
+    fs.writeFileSync(target, "keep")
+    fs.symlinkSync(target, path.join(own, "cache.json"))
+    fs.symlinkSync(path.join(dir, "nowhere"), path.join(own, "warnings.json"))
+    assert.equal(execute(M.cacheSetupCommand(own, path.join(dir, "settings"))).status, 0)
+    for (const name of ["cache.json", "warnings.json"])
+      assert.throws(() => fs.lstatSync(path.join(own, name)), /ENOENT/, name)
+    assert.equal(fs.readFileSync(target, "utf8"), "keep")
+    fs.writeFileSync(path.join(own, "cache.json"), "{}")
+    assert.equal(execute(M.cacheSetupCommand(own, path.join(dir, "settings"))).status, 0)
+    assert.equal(fs.readFileSync(path.join(own, "cache.json"), "utf8"), "{}")    // a real file stays
+    fs.mkdirSync(path.join(own, "warnings.json"))
+    const refused = execute(M.cacheSetupCommand(own, path.join(dir, "settings")))
+    assert.notEqual(refused.status, 0)
+    assert.match(refused.stderr, /refusing .*warnings.json, not a file/)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

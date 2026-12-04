@@ -2959,9 +2959,17 @@ function cacheGuardScript() {
     + 'fi\n'
 }
 
+// The cache files are this plugin's own: a link in their place is never
+// ours, and a save (atomic, through Qt's QSaveFile) would write through it
+// to wherever it points. Such a link is removed before anything is read or
+// written; anything else that isn't a plain file refuses the cache.
 function cacheSetupCommand(cacheDir, settingsDir) {
   var script = 'set -euo pipefail\ncache=$1; dir="$cache/tiles"\n'
     + cacheGuardScript() + 'mkdir -p -- "$dir" "$2"\n'
+    + 'for f in "$cache/cache.json" "$cache/warnings.json"; do\n'
+    + '  if [[ -L $f ]]; then rm -f -- "$f"\n'
+    + '  elif [[ -e $f && ! -f $f ]]; then echo "nordic-weather: refusing $f, not a file" >&2; exit 1; fi\n'
+    + 'done\n'
   return ["bash", "-c", script, "bash", cacheDir, settingsDir]
 }
 
