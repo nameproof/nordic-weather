@@ -2197,7 +2197,7 @@ Panel {
             onPrepared: function(token, ready) {
               if (root.service) root.service.radarImagesPrepared(token, ready)
             }
-            onFailed: if (root.service) root.service.radarImagesFailed()
+            onFailed: function(files) { if (root.service) root.service.radarImagesFailed(files) }
           }
           // Stands in for a missing image (e.g. right after a zoom): a
           // ShaderEffect warns about any texture property that is null.

@@ -818,14 +818,28 @@ Scope {
     yrComposedCount = 0
   }
 
-  // Frames of a loop went missing on disk (e.g. cleaned up): drop the loops
-  // built on them and check tiles and frames again, rather than hold on a
-  // frame that can't load.
-  function radarImagesFailed() {
-    console.warn("nordic-weather: radar frame images missing, reloading them")
-    dropYrLoops()
-    yrRadarDoneKey = ""
-    maybeDownloadYrTiles()
+  // Frames of a loop couldn't load: gone from disk (cleaned up) or not
+  // decodable. The named frame files are deleted (only composed frames,
+  // f_*.png in tilesDir), then the loops built on them dropped and tiles and
+  // frames checked again, so they are made anew rather than held or reused.
+  // At most three times per radar (yrRadarKey): a frame that still fails
+  // then waits for the next radar.
+  property int yrRepairCount: 0
+  function radarImagesFailed(files) {
+    if (yrRepairCount >= 3 || frameRemoveProc.running) return
+    yrRepairCount++
+    console.warn("nordic-weather: radar frame images failed to load, making them again (" + yrRepairCount + "/3)")
+    var paths = (files || []).filter(Model.isRadarFrameFile).map(function(name) { return tilesDir + "/" + name })
+    frameRemoveProc.command = ["rm", "-f", "--"].concat(paths)
+    frameRemoveProc.running = true
+  }
+  Process {
+    id: frameRemoveProc
+    onExited: {
+      root.dropYrLoops()
+      root.yrRadarDoneKey = ""
+      root.maybeDownloadYrTiles()
+    }
   }
 
   // ---------------------------------------------------------------- radar: yr.no map
@@ -937,6 +951,7 @@ Scope {
   onYrRadarKeyChanged: {
     yrRetry.stop()
     yrRetryCount = 0
+    yrRepairCount = 0
     Qt.callLater(maybeDownloadYrTiles)
     Qt.callLater(maybeComposeYrFrames)
   }

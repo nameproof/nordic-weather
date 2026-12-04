@@ -261,6 +261,12 @@ test("place search caps unique rows and text before building keys or saving", ()
   assert.equal(loc.name.length, 256)
 })
 
+test("only composed radar frames are deleted by name", () => {
+  assert.ok(M.isRadarFrameFile(M.radarFrameFile({ timeMs: 1764849600000 }, "7_1024_-3_12_256_192")))
+  for (const bad of ["../escape.png", "f_x/../../y.png", "r_tile.png", "f_x.png.bak", "/tmp/f_x.png", "f_ x.png", "", null, 7])
+    assert.equal(M.isRadarFrameFile(bad), false, String(bad))
+})
+
 test("JSON with an array too long for Qt's parser is refused before parsing", () => {
   const max = M.MAX_JSON_ARRAY
   const list = (n) => "[" + Array(n).fill("1").join(",") + "]"

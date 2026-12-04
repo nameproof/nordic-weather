@@ -127,6 +127,7 @@ Item {
       var spy = createTemporaryObject(spyComponent, tests, { target: buffers, signalName: "failed" })
       spy.wait(2000)
       verify(spy.count >= 1, "the missing frame is reported")
+      compare(spy.signalArguments[0][0].indexOf("f_98_test.png") >= 0, true, "by its file name")
     }
 
     function test_single_frame_and_unload() {

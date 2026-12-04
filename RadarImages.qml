@@ -31,8 +31,9 @@ Item {
   readonly property var coverage: front && front.coverage.status === Image.Ready ? front.coverage : current
 
   signal prepared(string token, bool ready)
-  // A frame's image file couldn't be loaded (e.g. cleaned from the cache).
-  signal failed()
+  // Frames' image files couldn't be loaded (cleaned from the cache, or
+  // not decodable): their names in directory.
+  signal failed(var files)
 
   function report() { prepared(token, ready) }
   onTokenChanged: Qt.callLater(report)
@@ -98,8 +99,17 @@ Item {
       readonly property bool imagesReady: current.status === Image.Ready && upcoming.status === Image.Ready
       onImagesReadyChanged: Qt.callLater(root.promote)
       readonly property bool imagesFailed: current.status === Image.Error || upcoming.status === Image.Error
-      onImagesFailedChanged: if (imagesFailed) root.failed()
+      onImagesFailedChanged: if (imagesFailed) root.failed(failedFiles())
 
+      function failedFiles() {
+        var out = []
+        for (var i = 0; i < images.length; i++) {
+          var frame = slots.frames[images[i].slot]
+          var file = frame ? Model.radarFrameFile(frame, loop.viewKey) : ""
+          if (images[i].status === Image.Error && file !== "" && out.indexOf(file) < 0) out.push(file)
+        }
+        return out
+      }
       function urlFor(frame) {
         return frame ? Model.fileUrl(root.directory + "/" + Model.radarFrameFile(frame, loop.viewKey)) : ""
       }

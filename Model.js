@@ -2828,6 +2828,12 @@ function radarFrameFile(frame, viewKey) {
   return "f_" + radarFrameId(frame) + "_" + viewKey + ".png"
 }
 
+// A composed frame's file name, as the compose step accepts them: nothing
+// else in the tiles folder is ever deleted by name.
+function isRadarFrameFile(name) {
+  return typeof name === "string" && /^f_[A-Za-z0-9_-]+\.png$/.test(name)
+}
+
 // A file:// URL for an absolute path, each segment encoded, so a "#" or "?"
 // in a folder name stays part of the path.
 function fileUrl(path) {
@@ -3080,6 +3086,7 @@ if (typeof module !== "undefined") {
     radarFrameAt: radarFrameAt,
     mapViewKey: mapViewKey,
     radarFrameFile: radarFrameFile,
+    isRadarFrameFile: isRadarFrameFile,
     fileUrl: fileUrl,
     frameComposeSpecs: frameComposeSpecs,
     frameComposeCommand: frameComposeCommand,

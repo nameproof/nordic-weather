@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import "." as Weather
 import "Model.js" as Model
 
@@ -46,6 +47,18 @@ Scope {
     onPrepared: function(token, ready) { service.radarImagesPrepared(token, ready) }
   }
 
+  // A frame file that isn't a PNG, in the service's tiles folder.
+  FileView {
+    id: junk
+    path: service.tilesDir + "/f_junk_test.png"
+    blockAllReads: true
+    printErrors: false
+    function save(text) { setText(text) }
+    function exists() {
+      reload()
+      return text() !== ""
+    }
+  }
   function check(ok, description) {
     if (!ok) throw new Error(description)
   }
@@ -254,13 +267,28 @@ Scope {
       viewer(true)
       check(!service.yrRadarUsable && service.yrRadar.frames.length === 0, "old radar is not shown")
       check(!service.yrShownValid && service.yrImageLoop === null, "a loop from before isn't played on opening")
-      // Frames that vanish from disk: the loop is dropped and tiles and
-      // frames are checked again, instead of holding on a frame forever.
+      // Frames that fail to load (gone, or not decodable): the named frame
+      // files are deleted, the loop dropped, and tiles and frames checked
+      // again, instead of holding on a frame or reusing it forever.
       service.yrShown = loop("vanished", [0, 300000])
       service.yrRadarDoneKey = "done"
-      service.radarImagesFailed()
-      check(!service.yrShownValid && service.yrRadarDoneKey === "",
-        "missing frames reload instead of freezing")
+      junk.save("not a png")
+      next()
+    } else if (stage === 12 && junk.exists()) {
+      service.radarImagesFailed(["f_junk_test.png", "../escape.png", "r_tile.png"])
+      next()
+    } else if (stage === 13 && !service.yrShownValid && service.yrRadarDoneKey === "") {
+      check(!junk.exists(), "an undecodable frame is deleted")
+      check(service.yrRepairCount === 1, "one repair counted")
+      service.radarImagesFailed([])
+      next()
+    } else if (stage === 14 && service.yrRepairCount === 2 && Date.now() - since > 300) {
+      service.radarImagesFailed([])
+      next()
+    } else if (stage === 15 && service.yrRepairCount === 3 && Date.now() - since > 300) {
+      // A frame that keeps failing: repairs stop until the radar changes.
+      service.radarImagesFailed([])
+      check(service.yrRepairCount === 3, "repairs are bounded per radar")
       console.log("RADAR_SERVICE_PASS")
       Qt.quit()
     }
