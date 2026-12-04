@@ -1094,22 +1094,25 @@ Scope {
     path: Quickshell.env("HOME") + "/.local/state/omarchy/settings/weather.json"
     watchChanges: true
     printErrors: false
-    // Unknown until the change is read: nothing may start a lookup on the
-    // setting from before it.
+    // Unknown until the change is read (locationSettle): nothing may start
+    // a lookup on the setting from before it.
     onFileChanged: {
       root.locationEpoch++
       root.locationSetting = "unknown"
       root.locationRetries = 0
-      reload()
       locationSettle.restart()
     }
+    // While locationSettle waits, its read is the one to go by: an answer
+    // now may come from a read begun before the change.
     onLoaded: {
+      if (locationSettle.running) return
       root.locationEpoch++
       root.readLocationSetting(Model.parseLocationFile(text()))
     }
     // Only a missing file means no place set (confirmAbsent); any other
     // failure is unknown.
     onLoadFailed: function(error) {
+      if (locationSettle.running) return
       if (error === FileViewError.FileNotFound) {
         root.notFoundEpoch = root.locationEpoch
         root.confirmAbsent()
@@ -1228,10 +1231,10 @@ Scope {
     onTriggered: root.detectLocation()
   }
 
-  // Reads weather.json again a moment after a change (one that arrives
-  // during a read is not read by it) and after an unknown result, up to
-  // eight times in a row; after that the next change, panel opening or
-  // save reads it.
+  // Reads weather.json a moment after a change (a read already under way
+  // would take in a change that arrives during it, without reading it) and
+  // after an unknown result, up to eight times in a row; after that the
+  // next change, panel opening or save reads it.
   Timer {
     id: locationSettle
     interval: 250
