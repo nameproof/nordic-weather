@@ -328,13 +328,15 @@ Panel {
   readonly property int colTemp: Style.space(40)
   readonly property int colPop: Style.space(40)
   readonly property int colAmount: Style.space(82)
-  readonly property int pieSize: Style.space(12)
+  // Even, so the pie's slice edges fall between pixels and stay sharp.
+  readonly property int pieSize: 2 * Math.max(1, Math.round(Style.spaceReal(10) / 2))
   // The hero's sky glyph (skyClip): how faint it is, the same to the eye in
   // every theme (Model.faintGlyphAlpha), and the room the values leave it.
   readonly property real skyGlyphStrength: Model.faintGlyphAlpha(fg, mapLand)
   readonly property int skyGlyphRoom: Math.round(skyGlow.height * 0.67) - panel.padding
-  // Unlit part of the chance pie: the popup background moved a little
-  // towards the text colour.
+  // The chance pie: its slice a little softer than the text, its unlit
+  // part the popup background moved a little towards the text colour.
+  readonly property color pieLit: Qt.tint(mapLand, Qt.rgba(fg.r, fg.g, fg.b, 0.9))
   readonly property color pieTrack: Qt.tint(mapLand, Qt.rgba(fg.r, fg.g, fg.b, 0.18))
   // Wind: speed | arrow, the arrow ending at the row's right padding.
   readonly property int windSpeedWidth: Style.space(18)
@@ -354,7 +356,7 @@ Panel {
   component ChancePie: Item {
     id: pie
     required property int quarters
-    readonly property color lit: quarters === 1 ? root.dim : root.fg
+    readonly property color lit: quarters === 1 ? root.dim : root.pieLit
     width: root.pieSize
     height: root.pieSize
     visible: quarters > 0
