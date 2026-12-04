@@ -927,21 +927,29 @@ function numericDetails(details) {
 // Qt 6.12's JSON.parse crashes the QML engine, and with it the whole shell,
 // on an array of about 575 000 elements or more (large objects and deep
 // nesting are fine). parseJson refuses text holding a longer array than
-// this, in one pass that skips strings. Text too short to hold one (every
-// element takes a character and a comma) needs no pass: real responses
-// are under 100 KB.
+// this. Text too short to hold one (every element takes a character and a
+// comma; real responses are under 100 KB), or with fewer commas than that
+// in all, needs no closer look; otherwise one pass counts each array's
+// commas, stepping over strings with indexOf.
 var MAX_JSON_ARRAY = 250000
 
 function jsonArraysWithin(text, max) {
   if (text.length <= 2 * max) return true
-  var commas = [], inString = false
+  var total = 0
+  for (var at = text.indexOf(","); at >= 0 && total < max; at = text.indexOf(",", at + 1)) total++
+  if (total < max) return true
+  var commas = []
   for (var i = 0; i < text.length; i++) {
     var c = text.charCodeAt(i)
-    if (inString) {
-      if (c === 92) i++                     // \ escapes the next character
-      else if (c === 34) inString = false
-    } else if (c === 34) {
-      inString = true
+    if (c === 34) {                         // a string: to its closing quote
+      var end = i
+      do {
+        end = text.indexOf('"', end + 1)
+        if (end < 0) return true            // unterminated: JSON.parse refuses it
+        var slashes = 0
+        while (text.charCodeAt(end - 1 - slashes) === 92) slashes++
+      } while (slashes % 2)
+      i = end
     } else if (c === 91) {                  // [ counts its commas
       commas.push(0)
     } else if (c === 123) {                 // { doesn't

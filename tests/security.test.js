@@ -305,8 +305,16 @@ test("JSON with an array too long for Qt's parser is refused before parsing", ()
   assert.equal(M.parseJson(list(max + 1)), null)
   assert.equal(M.parseJson('{"a":{"b":' + list(max + 1) + "}}"), null)        // nested
   assert.equal(M.parseJson('["' + "x,".repeat(max + 1) + '"]').length, 1)       // commas in a string
-  const tricky = JSON.stringify(["a\\", ...Array(10).fill('"],[{'), 1])               // escapes, brackets in strings
+  // Escapes, brackets and commas in strings, checked by the pass itself
+  // (direct, with a small limit: the text is short and has enough commas).
+  const tricky = JSON.stringify(["a\\", ...Array(10).fill('",],[{,'), 1])
   assert.equal(M.parseJson(tricky).length, 12)
+  assert.equal(M.jsonArraysWithin(tricky, 12), true)
+  assert.equal(M.jsonArraysWithin(tricky, 11), false)
+  const quoted = JSON.stringify(["a\\", ...Array(10).fill('",,,,'), 1])   // commas after an escaped quote
+  assert.equal(M.jsonArraysWithin(quoted, 12), true)
+  assert.equal(M.jsonArraysWithin('["' + ",".repeat(40) + '"]', 5), true)
+  assert.equal(M.jsonArraysWithin("[" + "1,".repeat(40) + "1]", 5), false)
   const keys = {}
   for (let i = 0; i <= max; i++) keys["k" + i] = 1
   assert.equal(Object.keys(M.parseJson(JSON.stringify(keys))).length, max + 1)  // objects aren't limited
