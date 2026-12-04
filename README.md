@@ -73,6 +73,7 @@ loaded while open). `Model.js` holds the pure logic as plain JavaScript.
 ```sh
 npm test                    # model, shader build, Qt and service tests
 RADAR_RENDER_TESTS=1 npm test # also check shader pixels with offscreen OpenGL
+QSB_REQUIRED=1 npm test     # fail, not skip, without qsb (as CI does)
 scripts/build-shaders       # compile shaders/*.frag to .qsb (dev-sync runs it)
 scripts/dev-sync            # copy into ~/.config/omarchy/plugins/ (hot-reloads)
 scripts/dev-sync --enable
