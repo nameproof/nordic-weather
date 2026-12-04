@@ -5,6 +5,7 @@ import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -276,7 +277,7 @@ Panel {
 
   // ---------------------------------------------------------------- UI
 
-  readonly property color fg: root.bar ? root.bar.foreground : Color.foreground
+  readonly property color fg: root.bar ? root.bar.foreground : Commons.Color.foreground
   readonly property color dim: Qt.darker(fg, 1.5)
   readonly property color faint: Qt.darker(fg, 1.9)
   readonly property string fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
@@ -284,7 +285,7 @@ Panel {
   // Radar map palette, derived from the theme: land is the popup background
   // so the map sits in the panel, lines move towards the text colour, and
   // water gets a fixed blue tint so it reads as water in any theme.
-  readonly property color mapLand: Qt.rgba(Color.popups.background.r, Color.popups.background.g, Color.popups.background.b, 1)
+  readonly property color mapLand: Qt.rgba(Commons.Color.popups.background.r, Commons.Color.popups.background.g, Commons.Color.popups.background.b, 1)
   readonly property color mapWater: Qt.tint(mapLand, Qt.rgba(0.35, 0.55, 0.85, 0.22))
   readonly property color mapRoad: Qt.tint(mapLand, Qt.rgba(fg.r, fg.g, fg.b, 0.30))
   readonly property color mapBorder: Qt.tint(mapLand, Qt.rgba(fg.r, fg.g, fg.b, 0.45))
@@ -779,7 +780,7 @@ Panel {
                     property alias text: locationEdit.text
                     readonly property bool hot: locationHover.hovered
                     readonly property var borderSpec: Border.controlSpec(locationEdit.activeFocus ? "focus" : (hot ? "hover-cursor" : "normal"),
-                                                                         root.fg, Color.accent)
+                                                                         root.fg, Commons.Color.accent)
                     width: Style.space(210)
                     implicitHeight: locationEdit.implicitHeight + 2 * Style.spacing.inputPaddingY
                                     + Border.top(borderSpec) + Border.bottom(borderSpec)
@@ -787,7 +788,7 @@ Panel {
 
                     BorderSurface {
                       anchors.fill: parent
-                      color: Style.controlFill(locationEdit.activeFocus, locationField.hot, root.fg, Color.accent)
+                      color: Style.controlFill(locationEdit.activeFocus, locationField.hot, root.fg, Commons.Color.accent)
                       borderSpec: locationField.borderSpec
                       radius: Style.cornerRadius
                     }
@@ -821,7 +822,7 @@ Panel {
                         verticalAlignment: TextEdit.AlignVCenter
                         selectByMouse: true
                         color: root.fg
-                        selectionColor: Style.selectionFillFor(root.fg, Color.accent)
+                        selectionColor: Style.selectionFillFor(root.fg, Commons.Color.accent)
                         selectedTextColor: root.fg
                         font.family: root.fontFamily
                         font.pixelSize: Style.font.body
@@ -1304,7 +1305,7 @@ Panel {
                 width: parent.width
                 height: suggestionRow.implicitHeight + Style.space(12)
                 radius: Style.cornerRadius
-                color: index === root.suggestionIndex ? Style.hoverFillFor(root.fg, Color.accent) : "transparent"
+                color: index === root.suggestionIndex ? Style.hoverFillFor(root.fg, Commons.Color.accent) : "transparent"
 
                 // Favourite rows: a star first; the current place dimmed.
                 readonly property bool favorite: modelData.placeKey !== undefined
@@ -1321,7 +1322,7 @@ Panel {
                     visible: dropdownRow.favorite
                     anchors.verticalCenter: parent.verticalCenter
                     text: "\uf005"  // nf-fa-star
-                    color: dropdownRow.current ? root.faint : Color.accent
+                    color: dropdownRow.current ? root.faint : Commons.Color.accent
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.bodySmall
                   }
@@ -1329,7 +1330,7 @@ Panel {
                     textFormat: Text.PlainText
                     text: dropdownRow.modelData.name
                     color: dropdownRow.current ? root.dim
-                      : dropdownRow.index === root.suggestionIndex ? Style.hoverStateColor(root.fg, Color.accent) : root.fg
+                      : dropdownRow.index === root.suggestionIndex ? Style.hoverStateColor(root.fg, Commons.Color.accent) : root.fg
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.body
                   }
@@ -1394,7 +1395,7 @@ Panel {
                   Text {
                     anchors.centerIn: parent
                     text: starArea.starred ? "\uf005" : "\uf006"  // nf-fa-star / star_o
-                    color: starArea.starred ? Color.accent
+                    color: starArea.starred ? Commons.Color.accent
                       : starArea.containsMouse && starArea.canAdd ? root.fg : root.dim
                     opacity: starArea.starred || starArea.canAdd ? 1 : 0.4
                     font.family: root.fontFamily
@@ -1501,7 +1502,7 @@ Panel {
               width: radarToggleText.implicitWidth + Style.space(14)
               height: parent.height - Style.space(8)
               radius: Style.cornerRadius
-              color: radarToggleArea.containsMouse || root.radarOpen ? Style.hoverFillFor(root.fg, Color.accent) : "transparent"
+              color: radarToggleArea.containsMouse || root.radarOpen ? Style.hoverFillFor(root.fg, Commons.Color.accent) : "transparent"
 
               Text {
                 id: radarToggleText
@@ -2358,7 +2359,7 @@ Panel {
               radius: 8
               color: "transparent"
               border.width: 3
-              border.color: Color.accent
+              border.color: Commons.Color.accent
             }
             Rectangle {
               x: -2
@@ -2366,7 +2367,7 @@ Panel {
               width: 4
               height: 4
               radius: 2
-              color: Color.accent
+              color: Commons.Color.accent
             }
             Text {
               x: 14
@@ -2449,7 +2450,7 @@ Panel {
                 // the tick it stands on.
                 height: Math.round((isCurrent ? Math.max(Style.space(18), base + Style.space(6)) : base) * ruler.grow)
                 radius: 1
-                color: isCurrent && modelData.forecast ? Color.accent : root.fg
+                color: isCurrent && modelData.forecast ? Commons.Color.accent : root.fg
                 // Not downloaded yet: barely there. Now and the stamped hours
                 // a bit stronger.
                 opacity: isCurrent ? 1
@@ -2468,7 +2469,7 @@ Panel {
               y: parent.height - Style.space(6) - Math.round(ruler.tickMax * 1.5) - Style.space(8) - height
               textFormat: Text.PlainText
               text: Model.mapFrameLabel(frame, root.lang)
-              color: frame && frame.forecast ? Color.accent : root.fg
+              color: frame && frame.forecast ? Commons.Color.accent : root.fg
               style: Text.Outline
               styleColor: root.mapLand
               font.family: root.fontFamily
@@ -2509,7 +2510,7 @@ Panel {
                 width: Style.space(24)
                 height: width
                 radius: Style.cornerRadius
-                color: zoomArea.containsMouse && enabledStep ? Style.hoverFillFor(root.fg, Color.accent) : root.mapLand
+                color: zoomArea.containsMouse && enabledStep ? Style.hoverFillFor(root.fg, Commons.Color.accent) : root.mapLand
                 border.width: 1
                 border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.25)
                 opacity: enabledStep ? 1 : 0.4
