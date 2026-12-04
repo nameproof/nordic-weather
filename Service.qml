@@ -30,23 +30,12 @@ Scope {
   // ---------------------------------------------------------------- settings
 
   // Omarchy's display language when one is chosen there (Setup > Language;
-  // the file is watched, so a switch shows at once), else the system
-  // locale's (Model.chooseLang).
-  readonly property string lang: Model.chooseLang(languageFile.text(), Qt.locale().name)
+  // Omarchy's I18n reads and watches the file, so a switch shows at once),
+  // else the system locale's (Model.chooseLang). The raw file text, not
+  // I18n.language, which is "en" when none is chosen.
+  readonly property string lang: Model.chooseLang(I18n.languageFile.text(), Qt.locale().name)
   readonly property var t: Model.strings(lang)
   onLangChanged: rebuild()
-
-  FileView {
-    id: languageFile
-    // Where omarchy-language keeps the code; OMARCHY_LANGUAGE_FILE moves it,
-    // as it does for Omarchy's own I18n.
-    path: Quickshell.env("OMARCHY_LANGUAGE_FILE")
-      || ((Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/omarchy/language")
-    watchChanges: true
-    printErrors: false
-    blockLoading: true
-    onFileChanged: reload()
-  }
 
   // From the bar entry in shell.json (BarWidget passes them on).
   property int hourStep: 3
