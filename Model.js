@@ -924,9 +924,42 @@ function numericDetails(details) {
   return out
 }
 
+// Qt 6.12's JSON.parse crashes the QML engine, and with it the whole shell,
+// on an array of about 575 000 elements or more (large objects and deep
+// nesting are fine). parseJson refuses text holding a longer array than
+// this, in one pass that skips strings. Text too short to hold one (every
+// element takes a character and a comma) needs no pass: real responses
+// are under 100 KB.
+var MAX_JSON_ARRAY = 250000
+
+function jsonArraysWithin(text, max) {
+  if (text.length <= 2 * max) return true
+  var commas = [], inString = false
+  for (var i = 0; i < text.length; i++) {
+    var c = text.charCodeAt(i)
+    if (inString) {
+      if (c === 92) i++                     // \ escapes the next character
+      else if (c === 34) inString = false
+    } else if (c === 34) {
+      inString = true
+    } else if (c === 91) {                  // [ counts its commas
+      commas.push(0)
+    } else if (c === 123) {                 // { doesn't
+      commas.push(-1)
+    } else if (c === 93 || c === 125) {
+      commas.pop()
+    } else if (c === 44 && commas.length && commas[commas.length - 1] >= 0) {
+      if (++commas[commas.length - 1] >= max) return false
+    }
+  }
+  return true
+}
+
 function parseJson(text) {
   try {
-    var parsed = JSON.parse(String(text || ""))
+    var raw = String(text || "")
+    if (!jsonArraysWithin(raw, MAX_JSON_ARRAY)) return null
+    var parsed = JSON.parse(raw)
     return parsed && typeof parsed === "object" ? parsed : null
   } catch (e) {
     return null
@@ -1716,7 +1749,10 @@ var WARNING_PROVIDER_NAMES = { smhi: "SMHI", met: "MET Norway", fmi: "FMI" }
 var SMHI_SEA_EVENTS = ["WIND_SEA", "ICE_ACCRETION"]
 var WARNING_LEVELS = { yellow: 1, orange: 2, red: 3 }
 var MAX_WARNINGS = 64
-var MAX_WARNING_VERTICES = 400000
+// Per provider. Real rings have hundreds of vertices (SMHI's and FMI's
+// largest about 730 in December 2026); a ring is stored as one list of
+// coordinates, twice this long, which parseJson must be able to read back.
+var MAX_WARNING_VERTICES = 100000
 var MAX_WARNING_TEXT_CHARS = 1500
 // Country outlines (map/countries.json, scripts/build-countries.py): a point
 // within errorKm + this of a shared border is in both countries, since the
@@ -3094,6 +3130,10 @@ if (typeof module !== "undefined") {
     sunUrl: sunUrl,
     moonUrl: moonUrl,
     MAX_SEARCH_LENGTH: MAX_SEARCH_LENGTH,
+    MAX_JSON_ARRAY: MAX_JSON_ARRAY,
+    MAX_WARNING_VERTICES: MAX_WARNING_VERTICES,
+    jsonArraysWithin: jsonArraysWithin,
+    parseJson: parseJson,
     PASTE_MAX_BYTES: PASTE_MAX_BYTES,
     pasteCommand: pasteCommand,
     oneLinePaste: oneLinePaste,

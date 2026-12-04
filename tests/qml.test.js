@@ -60,3 +60,22 @@ test("Qt: every base map tile loads", {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("Qt: JSON too long for Qt's parser is refused, a full warning store reads back", {
+  skip: !fs.existsSync("/usr/lib/qt6/bin/qmltestrunner") ? "Qt Quick Test required" : false
+}, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nordic-json-qml-"))
+  try {
+    fs.copyFileSync(path.join(__dirname, "..", "Model.js"), path.join(dir, "Model.js"))
+    fs.copyFileSync(path.join(__dirname, "qml", "tst_Json.qml"), path.join(dir, "tst_Json.qml"))
+    const runtime = path.join(dir, "runtime")
+    fs.mkdirSync(runtime, { mode: 0o700 })
+    const result = spawnSync("/usr/lib/qt6/bin/qmltestrunner", ["-input", dir], {
+      encoding: "utf8", timeout: 60000,
+      env: { ...process.env, QT_QPA_PLATFORM: "offscreen", XDG_RUNTIME_DIR: runtime, QML_DISABLE_DISK_CACHE: "1" }
+    })
+    assert.equal(result.status, 0, (result.error || "") + result.stdout + result.stderr)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

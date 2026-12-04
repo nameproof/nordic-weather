@@ -261,6 +261,22 @@ test("place search caps unique rows and text before building keys or saving", ()
   assert.equal(loc.name.length, 256)
 })
 
+test("JSON with an array too long for Qt's parser is refused before parsing", () => {
+  const max = M.MAX_JSON_ARRAY
+  const list = (n) => "[" + Array(n).fill("1").join(",") + "]"
+  assert.deepEqual(M.parseJson(list(max)).length, max)
+  assert.equal(M.parseJson(list(max + 1)), null)
+  assert.equal(M.parseJson('{"a":{"b":' + list(max + 1) + "}}"), null)        // nested
+  assert.equal(M.parseJson('["' + "x,".repeat(max + 1) + '"]').length, 1)       // commas in a string
+  const tricky = JSON.stringify(["a\\", ...Array(10).fill('"],[{'), 1])               // escapes, brackets in strings
+  assert.equal(M.parseJson(tricky).length, 12)
+  const keys = {}
+  for (let i = 0; i <= max; i++) keys["k" + i] = 1
+  assert.equal(Object.keys(M.parseJson(JSON.stringify(keys))).length, max + 1)  // objects aren't limited
+  assert.ok(M.parseJson("[" + Array(1000).fill(list(1000)).join(",") + "]"))     // each array on its own
+  assert.equal(M.parseJson("[1,2"), null)
+})
+
 test("search text is trimmed, capped and well-formed before it becomes a curl argument", () => {
   const max = M.MAX_SEARCH_LENGTH
   const pair = "\u{1F327}"  // two UTF-16 units

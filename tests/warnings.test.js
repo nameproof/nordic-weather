@@ -248,10 +248,14 @@ test("warnings: the stored sources survive a round trip; other versions are igno
   // Each provider has its own vertex budget, as when its feed was parsed:
   // two large stored sources both come back.
   const big = (n) => { const r = []; for (let i = 0; i < n; i++) r.push(12 + i / n, 57 + i / n); return r }
-  const large = { ...ok, areas: [{ name: {}, polygons: [[big(300000)]] }] }
+  const large = { ...ok, areas: [{ name: {}, polygons: [[big(M.MAX_WARNING_VERTICES)]] }] }
   const both = M.parseWarningStore(M.warningStoreText({ smhi: { key: "s", etag: "", lastModified: "", warnings: [large] },
     fmi: { key: "f", etag: "", lastModified: "", ids: [], warnings: [{ ...large, id: "fmi:x" }] } }))
   assert.deepEqual(Object.keys(both).sort(), ["fmi", "smhi"])
+  // A full budget in one ring stays readable (tst_Json.qml reads it in Qt).
+  assert.ok(2 * M.MAX_WARNING_VERTICES < M.MAX_JSON_ARRAY)
+  const over = { ...ok, areas: [{ name: {}, polygons: [[big(M.MAX_WARNING_VERTICES + 1)]] }] }
+  assert.deepEqual(M.parseWarningStore(stored([over])), {})
   assert.deepEqual(M.parseWarningStore(stored([ok], { etag: 5 })), {})
   assert.deepEqual(M.parseWarningStore(stored([ok], { ids: [{ toString: 1 }] })), {})
   const rows = M.buildWarnings({ sources: M.parseWarningStore(stored([ok])), providers: ["smhi"], latitude: 57.93, longitude: 12.53 }, NOW, "sv")

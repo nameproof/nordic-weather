@@ -417,7 +417,7 @@ Scope {
     path: decodeURIComponent(String(Qt.resolvedUrl("map/countries.json")).replace(/^file:\/\//, ""))
     printErrors: false
     onLoaded: {
-      try { root.countryOutlines = JSON.parse(text()) } catch (e) { root.countryOutlines = null }
+      root.countryOutlines = Model.parseJson(text())
       root.rebuild()
       Qt.callLater(root.maybeFetch, false)
     }
@@ -849,7 +849,7 @@ Scope {
     path: decodeURIComponent(String(Qt.resolvedUrl("map/places.json")).replace(/^file:\/\//, ""))
     printErrors: false
     onLoaded: {
-      try { root.mapPlaces = JSON.parse(text()) } catch (e) { root.mapPlaces = null }
+      root.mapPlaces = Model.parseJson(text())
     }
   }
 
@@ -1275,9 +1275,7 @@ Scope {
     atomicWrites: true
     printErrors: false
     onLoaded: {
-      var parsed = null
-      try { parsed = JSON.parse(text()) } catch (e) { parsed = null }
-      root.cache = Model.usableCache(parsed, Date.now())
+      root.cache = Model.usableCache(Model.parseJson(text()), Date.now())
       root.cacheLoaded = true
       root.rebuild()
       root.maybeFetch(false)
