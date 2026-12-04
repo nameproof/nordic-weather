@@ -396,7 +396,7 @@ Scope {
 
   function writeCache() {
     if (!cacheLoaded || !cacheReady) return
-    cacheFile.setText(JSON.stringify(cache) + "\n")
+    cacheFile.save(JSON.stringify(cache) + "\n")
   }
 
 
@@ -548,7 +548,7 @@ Scope {
   }
 
   function writeWarnStore() {
-    if (cacheReady) warnFile.setText(Model.warningStoreText(warnStore))
+    if (cacheReady) warnFile.save(Model.warningStoreText(warnStore))
   }
 
   function handleWarningResponse(kind, url, raw) {
@@ -637,7 +637,7 @@ Scope {
   }
 
   // Only this service writes it, so there is nothing to watch.
-  FileView {
+  SavedFile {
     id: warnFile
     atomicWrites: true
     printErrors: false
@@ -729,7 +729,7 @@ Scope {
 
   function setFavorites(list) {
     favorites = list
-    favoritesFile.setText(JSON.stringify(list, null, 2) + "\n")
+    favoritesFile.save(JSON.stringify(list, null, 2) + "\n")
   }
 
   // Star or unstar a search result (it keeps its description and elevation).
@@ -1239,7 +1239,7 @@ Scope {
     onTriggered: locationFile.reload()
   }
 
-  FileView {
+  SavedFile {
     id: favoritesFile
     path: root.favoritesPath
     watchChanges: true
@@ -1270,7 +1270,7 @@ Scope {
   }
 
   // Only this service writes it, so there is nothing to watch.
-  FileView {
+  SavedFile {
     id: cacheFile
     atomicWrites: true
     printErrors: false
@@ -1292,6 +1292,33 @@ Scope {
   // ---------------------------------------------------------------- processes
 
   // Inline components can use this file's ids (Quickshell guide).
+  // A file saved one write at a time. Quickshell's FileView waits, on the
+  // shell's GUI thread, for a save still under way when the next one
+  // starts; so a save asked for meanwhile waits here instead, and only the
+  // newest text is written once the current save ends.
+  component SavedFile: FileView {
+    property bool saving: false
+    property var pending: null
+    function save(text) {
+      if (saving) {
+        pending = text
+        return
+      }
+      saving = true
+      setText(text)
+    }
+    function saveEnded() {
+      saving = false
+      if (pending === null) return
+      var next = pending
+      pending = null
+      save(next)
+    }
+    // Later: when these fire, the finished save is still the live one.
+    onSaved: Qt.callLater(saveEnded)
+    onSaveFailed: Qt.callLater(saveEnded)
+  }
+
   component FetchProcess: Process {
     id: fetchProc
     property string kind: ""

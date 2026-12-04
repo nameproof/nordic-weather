@@ -155,3 +155,33 @@ exit $rc
     }
   }
 })
+
+test("Quickshell: quick successive saves end with the newest text", {
+  skip: !fs.existsSync("/usr/bin/qs") || !fs.existsSync("/usr/share/omarchy/shell/Commons")
+    ? "Quickshell and Omarchy required" : false
+}, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nordic-saves-service-"))
+  try {
+    for (const file of ["Service.qml", "Model.js"])
+      fs.copyFileSync(path.join(__dirname, "..", file), path.join(dir, file))
+    fs.copyFileSync(path.join(__dirname, "qml", "saves.qml"), path.join(dir, "shell.qml"))
+    fs.symlinkSync("/usr/share/omarchy/shell/Commons", path.join(dir, "Commons"))
+    const runtime = path.join(dir, "runtime")
+    fs.mkdirSync(runtime, { mode: 0o700 })
+    const result = spawnSync("qs", ["-p", path.join(dir, "shell.qml"), "--no-color"], {
+      encoding: "utf8", timeout: 15000,
+      env: { ...process.env, HOME: path.join(dir, "home"), QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software",
+        XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: path.join(dir, "cache"), QML_DISABLE_DISK_CACHE: "1",
+        QT_LOGGING_RULES: "quickshell.io.fileview.debug=true" }
+    })
+    const output = (result.stdout || "") + (result.stderr || "")
+    assert.equal(result.status, 0, (result.error || "") + output)
+    assert.match(output, /SAVES_PASS/, output)
+    // Quickshell logs this when a save waits on the GUI thread for another.
+    assert.match(output, /Starting async save/, "FileView debug log not captured")
+    assert.doesNotMatch(output, /Blocking on write/)
+    assert.doesNotMatch(output, /SAVES_FAIL|ReferenceError|TypeError|Binding loop/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
