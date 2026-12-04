@@ -871,6 +871,20 @@ function chanceQuarters(probability) {
   return isNum(probability) ? Math.max(0, Math.min(4, Math.round(probability / 25))) : 0
 }
 
+// The lit part of a `size` px chance pie with 1–3 quarters lit, clockwise
+// from twelve o'clock, as whole-pixel rectangles {x, y, width, height}; the
+// pie clips its disc to them, so the slice's straight edges stay sharp. At an
+// odd size the middle column and row belong to the unlit disc.
+function pieSlices(size, quarters) {
+  var lo = Math.floor(size / 2)
+  var hi = Math.ceil(size / 2)
+  var right = { x: hi, y: 0, width: size - hi, height: size }
+  if (quarters === 1) return [{ x: hi, y: 0, width: size - hi, height: lo }]
+  if (quarters === 2) return [right]
+  if (quarters === 3) return [right, { x: 0, y: hi, width: hi, height: size - hi }]
+  return []
+}
+
 // The gust shadow behind a day's wind column in the hourly list: two
 // outlines, the mean wind and the gust, each growing leftwards from the right
 // edge on a 0–GUST_SHADOW_MAX m/s scale across `width`. Rows are `rowHeight`
@@ -3205,6 +3219,7 @@ if (typeof module !== "undefined") {
     windArrow: windArrow,
     formatPrecip: formatPrecip,
     chanceQuarters: chanceQuarters,
+    pieSlices: pieSlices,
     GUST_SHADOW_MAX: GUST_SHADOW_MAX,
     gustShadow: gustShadow,
     parseTimeseries: parseTimeseries,

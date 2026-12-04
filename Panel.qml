@@ -328,8 +328,7 @@ Panel {
   readonly property int colTemp: Style.space(40)
   readonly property int colPop: Style.space(40)
   readonly property int colAmount: Style.space(82)
-  // Even, so the pie's slice edges fall between pixels and stay sharp.
-  readonly property int pieSize: 2 * Math.max(1, Math.round(Style.spaceReal(10) / 2))
+  readonly property int pieSize: Style.space(11)
   // The hero's sky glyph (skyClip): how faint it is, the same to the eye in
   // every theme (Model.faintGlyphAlpha), and the room the values leave it.
   readonly property real skyGlyphStrength: Model.faintGlyphAlpha(fg, mapLand)
@@ -352,7 +351,9 @@ Panel {
 
   // Chance of precipitation in quarters (Model.chanceQuarters): a slice from
   // twelve o'clock on a faint disc, dimmed at one quarter like low
-  // percentages elsewhere. Empty below a quarter.
+  // percentages elsewhere. Empty below a quarter. The slice is the disc
+  // clipped to whole-pixel rectangles (Model.pieSlices), so its straight
+  // edges stay sharp at any size.
   component ChancePie: Item {
     id: pie
     required property int quarters
@@ -366,25 +367,25 @@ Panel {
       radius: width / 2
       color: pie.quarters >= 4 ? pie.lit : root.pieTrack
     }
-    Shape {
-      anchors.fill: parent
-      visible: pie.quarters < 4
-      preferredRendererType: Shape.CurveRenderer
-      ShapePath {
-        fillColor: pie.lit
-        strokeColor: "transparent"
-        startX: pie.width / 2
-        startY: pie.height / 2
-        PathAngleArc {
-          moveToStart: false
-          centerX: pie.width / 2
-          centerY: pie.height / 2
-          radiusX: pie.width / 2
-          radiusY: pie.height / 2
-          startAngle: -90
-          sweepAngle: 90 * pie.quarters
+    Repeater {
+      model: Model.pieSlices(pie.width, pie.quarters)
+      Item {
+        id: slice
+        required property var modelData
+        x: modelData.x
+        y: modelData.y
+        width: modelData.width
+        height: modelData.height
+        clip: true
+
+        Rectangle {
+          x: -slice.x
+          y: -slice.y
+          width: pie.width
+          height: pie.height
+          radius: width / 2
+          color: pie.lit
         }
-        PathLine { x: pie.width / 2; y: pie.height / 2 }
       }
     }
   }

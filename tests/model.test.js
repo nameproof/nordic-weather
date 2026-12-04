@@ -366,6 +366,18 @@ test("chance of precipitation in quarters", () => {
   assert.equal(M.chanceQuarters(100), 4)
 })
 
+test("chance pie slices are whole pixels; an odd pie's middle line stays unlit", () => {
+  const r = (x, y, width, height) => ({ x, y, width, height })
+  assert.deepEqual(M.pieSlices(11, 1), [r(6, 0, 5, 5)])
+  assert.deepEqual(M.pieSlices(11, 2), [r(6, 0, 5, 11)])
+  assert.deepEqual(M.pieSlices(11, 3), [r(6, 0, 5, 11), r(0, 6, 6, 5)])
+  assert.deepEqual(M.pieSlices(10, 1), [r(5, 0, 5, 5)])
+  assert.deepEqual(M.pieSlices(10, 2), [r(5, 0, 5, 10)])
+  assert.deepEqual(M.pieSlices(10, 3), [r(5, 0, 5, 10), r(0, 5, 5, 5)])
+  assert.deepEqual(M.pieSlices(11, 0), [])
+  assert.deepEqual(M.pieSlices(11, 4), [])
+})
+
 test("gust shadow outlines", () => {
   const row = (speed, gust) => ({ wind: { speed, gust } })
   assert.deepEqual(M.gustShadow([], 60, 20, 22), { mean: [], gust: [] })
