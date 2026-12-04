@@ -1064,19 +1064,38 @@ function coordinate(value) {
 }
 
 // weather.json holds {"name", "latitude", "longitude"} (owned by
-// omarchy-weather-location, shared with the built-in widget).
+// omarchy-weather-location, shared with the built-in widget). Other keys are
+// ignored. Null when the text is not such an object (empty or cut off, as
+// while the file is being written), the name is not text, or the
+// coordinates are not both absent or both valid: the setting is then
+// unknown, never "no place set".
 function parseLocationFile(raw) {
-  var unset = { name: "", latitude: null, longitude: null }
   var data = parseJson(raw)
-  if (!data) return unset
-  var latitude = coordinate(data.latitude)
-  var longitude = coordinate(data.longitude)
-  var ok = isNum(latitude) && isNum(longitude) && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180
-  return {
-    name: boundedText(data.name, MAX_PLACE_NAME_CHARS),
-    latitude: ok ? latitude : null,
-    longitude: ok ? longitude : null
+  if (!data || Array.isArray(data)) return null
+  if (data.name !== undefined && data.name !== null && typeof data.name !== "string") return null
+  var latitude = null, longitude = null
+  var hasLat = data.latitude !== undefined && data.latitude !== null
+  var hasLon = data.longitude !== undefined && data.longitude !== null
+  if (hasLat || hasLon) {
+    latitude = coordinate(data.latitude)
+    longitude = coordinate(data.longitude)
+    if (!isNum(latitude) || !isNum(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null
   }
+  return { name: boundedText(data.name, MAX_PLACE_NAME_CHARS), latitude: latitude, longitude: longitude }
+}
+
+// weather.json missing: no place set.
+function unsetLocation() {
+  return { name: "", latitude: null, longitude: null }
+}
+
+// Whether a path is really missing: prints "present" when stat sees it,
+// "absent" for ENOENT (it, or a folder above it, does not exist) and
+// "unknown" for anything else, such as a folder that can't be searched.
+function absenceCommand(path) {
+  var script = 'out=$(LC_ALL=C stat -- "$1" 2>&1 >/dev/null) && { echo present; exit 0; }\n'
+    + 'case $out in *"No such file or directory"*) echo absent ;; *) echo unknown ;; esac\n'
+  return ["bash", "-c", script, "bash", String(path)]
 }
 
 // True when weather.json names no place (no name, no coordinates): the
@@ -3113,6 +3132,8 @@ if (typeof module !== "undefined") {
     parseMoon: parseMoon,
     moonPhaseAt: moonPhaseAt,
     parseLocationFile: parseLocationFile,
+    unsetLocation: unsetLocation,
+    absenceCommand: absenceCommand,
     parseGeocodingResults: parseGeocodingResults,
     locationCommit: locationCommit,
     buildCurrent: buildCurrent,

@@ -3,6 +3,8 @@ const test = require("node:test")
 const assert = require("node:assert/strict")
 const fs = require("node:fs")
 const path = require("node:path")
+const os = require("node:os")
+const { execFileSync } = require("node:child_process")
 const M = require("./load-model.js")
 const { withHttpsServer, runCommand } = require("./network.js")
 
@@ -753,11 +755,43 @@ test("view without forecast or location", () => {
 test("location file and geocoding", () => {
   assert.deepEqual(M.parseLocationFile('{"name":"Alingsås","latitude":57.93033,"longitude":12.53345}'),
     { name: "Alingsås", latitude: 57.93033, longitude: 12.53345 })
-  assert.deepEqual(M.parseLocationFile("garbage"), { name: "", latitude: null, longitude: null })
   assert.deepEqual(M.parseLocationFile('{"name":"Malibu"}'), { name: "Malibu", latitude: null, longitude: null })
+  assert.deepEqual(M.parseLocationFile('{"name":"Oslo","latitude":"59.91","longitude":"10.75","country":"NO"}'),
+    { name: "Oslo", latitude: 59.91, longitude: 10.75 })  // coordinates as text, extra keys ignored
+
+  // No place set: a missing file (unsetLocation), or a valid one naming none.
+  for (const raw of ["{}", '{"name":""}', '{"name":null,"latitude":null,"longitude":null}', '{"other":1}'])
+    assert.deepEqual(M.parseLocationFile(raw), M.unsetLocation(), raw)
+
+  // Missing only when stat says so: a folder above that can't be searched
+  // hides the file without it being gone.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "nordic-absence-"))
+  try {
+    const probe = (p) => execFileSync(M.absenceCommand(p)[0], M.absenceCommand(p).slice(1), { encoding: "utf8" }).trim()
+    const dir = path.join(home, "settings"), file = path.join(dir, "weather.json")
+    fs.mkdirSync(dir)
+    assert.equal(probe(file), "absent")
+    assert.equal(probe(path.join(home, "gone", "weather.json")), "absent")
+    fs.writeFileSync(file, "{}")
+    assert.equal(probe(file), "present")
+    if (process.getuid() !== 0) {
+      fs.chmodSync(dir, 0o000)
+      try { assert.equal(probe(file), "unknown") } finally { fs.chmodSync(dir, 0o755) }
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+
+  // Unknown, never "no place set": empty or cut off (mid-write), not an
+  // object, a name that is not text, coordinates not both valid.
+  for (const raw of ["", " ", "{", '{"name":"Alingsås","latitude":57.9', "garbage", "[]", "null", "42", '"Oslo"',
+    '{"name":7}', '{"name":["Oslo"]}', '{"latitude":57.9}', '{"longitude":12.5}', '{"name":"X","latitude":null,"longitude":12}',
+    '{"latitude":"abc","longitude":12}', '{"latitude":91,"longitude":12}', '{"latitude":57,"longitude":181}',
+    '{"name":"X","latitude":{},"longitude":12}'])
+    assert.equal(M.parseLocationFile(raw), null, raw)
 
   // No place set: the plugin reports for where geo.omarchy.org puts the network.
-  const unset = M.parseLocationFile("")
+  const unset = M.unsetLocation()
   const set = { name: "Alingsås", latitude: 57.93, longitude: 12.53 }
   const geo = M.parseGeoLocation('{"name":"Gothenburg","latitude":57.7072,"longitude":11.9668,"country":"SE","timezone":"Europe/Stockholm"}')
   assert.deepEqual(geo, { name: "Gothenburg", latitude: 57.7072, longitude: 11.9668 })

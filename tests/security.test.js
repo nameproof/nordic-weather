@@ -486,10 +486,8 @@ test("dates, coordinates and elevations from providers stay in range", () => {
     "2026-01-01T12:00:61Z", "2026-01-01T12:00+25:00", "2026-01-01T12:00+01:60"])
     assert.ok(Number.isNaN(M.parseIsoMs(bad)), bad)
   assert.ok(Number.isNaN(M.parseIsoMs({ toString: 1 })))
-  const unset = { name: "", latitude: null, longitude: null }
-  assert.deepEqual(M.parseLocationFile(JSON.stringify({ name: "X", latitude: { toString: 1 }, longitude: 12 })),
-                   { name: "X", latitude: null, longitude: null })
-  assert.deepEqual(M.parseLocationFile(JSON.stringify({ latitude: 91, longitude: 12 })), unset)
+  assert.equal(M.parseLocationFile(JSON.stringify({ name: "X", latitude: { toString: 1 }, longitude: 12 })), null)
+  assert.equal(M.parseLocationFile(JSON.stringify({ latitude: 91, longitude: 12 })), null)
   assert.equal(M.parseLocationFile(JSON.stringify({ latitude: "57.9", longitude: "12.5" })).latitude, 57.9)
   const place = { latitude: 57.93, longitude: 12.53 }
   assert.match(M.forecastUrl(Object.assign({ elevation: 55.4 }, place)), /&altitude=55$/)

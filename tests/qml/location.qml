@@ -1,0 +1,181 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import "." as Weather
+
+// The location setting through the real service and weather.json, with
+// omarchy-weather-location doing the writes and a stand-in curl answering
+// geo.omarchy.org (service.test.js sets up HOME, PATH and GEO_LOG). Each
+// stand-in answer is a new place ("Stubby1", "Stubby2", …) after 0.4 s.
+Scope {
+  id: test
+  readonly property string mode: Quickshell.env("LOCATION_TEST_MODE")
+  readonly property string file: Quickshell.env("HOME") + "/.local/state/omarchy/settings/weather.json"
+  property int stage: 0
+  property double started: Date.now()
+  property double since: Date.now()
+  property bool busy: false
+
+  Weather.Service {
+    id: service
+    function maybeFetch(force) {}
+  }
+  FileView {
+    id: geoLog
+    path: Quickshell.env("GEO_LOG")
+    blockAllReads: true
+    printErrors: false
+  }
+  Process {
+    id: shell
+    onExited: test.busy = false
+  }
+
+  function lookups() {
+    geoLog.reload()
+    return geoLog.text().split("\n").filter(function(line) { return line.indexOf("geo.omarchy.org") >= 0 }).length
+  }
+  // Runs a shell script with the settings file as $1.
+  function sh(script) {
+    busy = true
+    shell.command = ["bash", "-c", script, "bash", file]
+    shell.running = true
+  }
+  function next() { stage++; since = Date.now() }
+  function waited(ms) { return Date.now() - since >= ms }
+  function check(ok, description) {
+    if (!ok) throw new Error(description)
+  }
+  function shown() { return service.location.name }
+
+  function cold() {
+    // weather.json cut off from the start: nothing is known, so nothing is
+    // looked up, even when asked to, and no place is shown.
+    if (!waited(2800)) return false
+    check(service.locationSetting === "unknown", "invalid file is unknown")
+    check(shown() === "", "no place without a valid setting")
+    service.detectLocation()
+    check(lookups() === 0, "no lookup while unknown")
+    return true
+  }
+
+  function step() {
+    switch (stage) {
+    case 0:  // A fixed place: no lookup.
+      if (service.locationSetting !== "fixed" || shown() !== "Fixed") return false
+      check(lookups() === 0, "fixed place looks nothing up")
+      if (service.offline) {
+        console.log("LOCATION_SERVICE_OFFLINE")
+        Qt.exit(0)
+        return false
+      }
+      next()
+      sh('printf "" > "$1"')
+      return false
+    case 1:  // Emptied (as mid-write): unknown, the place kept, lookups refused.
+      if (service.locationSetting !== "unknown") return false
+      check(shown() === "Fixed", "unknown keeps the place shown")
+      service.detectLocation()
+      next()
+      return false
+    case 2:
+      if (!waited(600)) return false
+      check(lookups() === 0, "no lookup while unknown")
+      check(shown() === "Fixed", "place kept while unknown")
+      next()
+      sh('omarchy-weather-location --set Fixed2 59,11')
+      return false
+    case 3:  // Rewritten by the CLI (emptied, then written): read in full.
+      if (service.locationSetting !== "fixed" || shown() !== "Fixed2") return false
+      check(lookups() === 0, "a new fixed place looks nothing up")
+      next()
+      sh('chmod 000 "$1"')
+      return false
+    case 4:  // Unreadable: unknown, the place kept, lookups refused.
+      if (service.locationSetting !== "unknown") return false
+      check(shown() === "Fixed2", "an unreadable file keeps the place shown")
+      service.detectLocation()
+      check(lookups() === 0, "no lookup while unreadable")
+      next()
+      sh('chmod 644 "$1"')
+      return false
+    case 5:  // Readable again: fixed, read without a change to its content.
+      if (service.locationSetting !== "fixed" || shown() !== "Fixed2") return false
+      check(lookups() === 0, "no lookup for a fixed place")
+      next()
+      // The folder can't be searched: Quickshell sees no file, stat knows why.
+      sh('chmod 000 "$(dirname "$1")"')
+      return false
+    case 6:
+      if (!waited(700)) return false
+      check(service.locationSetting === "unknown", "a hidden file is unknown, not missing")
+      check(shown() === "Fixed2", "a hidden file keeps the place shown")
+      check(lookups() === 0, "no lookup for a hidden file")
+      next()
+      sh('chmod 755 "$(dirname "$1")"')
+      return false
+    case 7:
+      if (service.locationSetting !== "fixed" || shown() !== "Fixed2") return false
+      next()
+      sh('omarchy-weather-location --clear')
+      return false
+    case 8:  // Cleared: automatic, looked up afresh.
+      if (service.locationSetting !== "auto" || shown() !== "Stubby1") return false
+      check(lookups() === 1, "one lookup on becoming automatic")
+      next()
+      // A lookup under way when the file turns invalid must not land.
+      service.detectLocation()
+      sh('printf "{" > "$1"')
+      return false
+    case 9:
+      if (service.locationSetting !== "unknown" || lookups() !== 2) return false
+      service.detectLocation()
+      next()
+      return false
+    case 10:
+      if (!waited(900)) return false
+      check(shown() === "Stubby1", "a lookup finishing while unknown does not land")
+      check(lookups() === 2, "no lookup while unknown")
+      next()
+      sh('printf "{}" > "$1"')
+      return false
+    case 11:  // Valid and naming no place: automatic again, looked up afresh.
+      if (service.locationSetting !== "auto" || lookups() !== 3) return false
+      // A place picked while that lookup runs wins over it.
+      service.pickSuggestion({ name: "Picked", latitude: 60, longitude: 15 })
+      check(service.locationSetting === "fixed", "a pick is fixed at once")
+      // A read from before the pick, answering while the pick is saved.
+      service.readLocationSetting({ name: "", latitude: null, longitude: null })
+      check(service.locationSetting === "fixed", "a stale read does not undo a pick")
+      next()
+      return false
+    case 12:
+      if (!waited(900)) return false
+      check(shown() === "Picked", "a lookup finishing after a pick does not land")
+      check(service.locationSetting === "fixed" && service.configuredLocation.name === "Picked", "the pick is read back")
+      check(lookups() === 3, "no lookup for a picked place")
+      return true
+    }
+    return false
+  }
+
+  Timer {
+    interval: 50
+    running: true
+    repeat: true
+    onTriggered: {
+      if (test.busy) return
+      try {
+        if (Date.now() - test.started > 15000) throw new Error("timed out")
+        if (test.mode === "cold" ? test.cold() : test.step()) {
+          console.log("LOCATION_SERVICE_PASS")
+          Qt.exit(0)
+        }
+      } catch (error) {
+        console.error("LOCATION_SERVICE_FAIL: stage " + test.stage + ": " + error + " (setting " + service.locationSetting
+                      + ", shown " + JSON.stringify(service.location) + ", lookups " + test.lookups() + ")")
+        Qt.exit(1)
+      }
+    }
+  }
+}

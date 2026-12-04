@@ -706,6 +706,9 @@ Scope {
       writeCache()
     }
     location = { name: suggestion.name, latitude: suggestion.latitude, longitude: suggestion.longitude }
+    // Fixed from now, ahead of the file: a running lookup must not land.
+    configuredLocation = location
+    locationSetting = "fixed"
     persistLocation(["--set", suggestion.name, suggestion.latitude + "," + suggestion.longitude])
     // Already-cached place: nothing to wait for.
     if (!forecastProc.running) finishSavingLocation()
@@ -1087,26 +1090,81 @@ Scope {
     path: Quickshell.env("HOME") + "/.local/state/omarchy/settings/weather.json"
     watchChanges: true
     printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.setConfiguredLocation(Model.parseLocationFile(text()))
-    onLoadFailed: root.setConfiguredLocation(Model.parseLocationFile(""))
+    onFileChanged: {
+      root.locationRetries = 0
+      reload()
+      locationSettle.restart()
+    }
+    onLoaded: root.readLocationSetting(Model.parseLocationFile(text()))
+    // Only a missing file means no place set (confirmAbsent); any other
+    // failure is unknown.
+    onLoadFailed: function(error) {
+      if (error === FileViewError.FileNotFound) root.confirmAbsent()
+      else root.readLocationSetting(null)
+    }
+  }
+
+  // Quickshell reports a file it can't see as not found, also when a folder
+  // above it can't be searched. stat tells the two apart (Model.absenceCommand):
+  // only a missing file is no place set, a file there after all is read again,
+  // anything else is unknown.
+  function confirmAbsent() {
+    if (absenceProbe.running) return
+    absenceProbe.command = Model.absenceCommand(locationFile.path)
+    absenceProbe.running = true
+  }
+
+  Process {
+    id: absenceProbe
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var answer = text.trim()
+        if (answer === "absent") root.readLocationSetting(Model.unsetLocation())
+        else if (answer === "present") locationFile.reload()
+        else root.readLocationSetting(null)
+      }
+    }
   }
 
   // weather.json's place. With none set there, the location comes from
-  // geo.omarchy.org instead (Model.effectiveLocation): looked up once the
-  // file has been read, again every 30 minutes and on a new connection, so
-  // a laptop that moves follows along. A failed lookup keeps the last place.
-  property var configuredLocation: ({ name: "", latitude: null, longitude: null })
+  // geo.omarchy.org instead (Model.effectiveLocation): looked up when the
+  // setting becomes automatic, again every 30 minutes and on a new
+  // connection, so a laptop that moves follows along. A failed lookup keeps
+  // the last place.
+  //
+  // locationSetting: "fixed" (a place is set), "auto" (the file is missing,
+  // or valid and names none) or "unknown" (not read yet, or the last read
+  // failed or found the file invalid, as while omarchy-weather-location
+  // rewrites it). Unknown keeps the place shown, starts no lookup and lets
+  // none land, and reads the file again shortly.
+  property var configuredLocation: Model.unsetLocation()
   property var detectedLocation: null
-  property bool locationRead: false
-  readonly property bool autoLocation: Model.isAutoLocation(configuredLocation)
+  property string locationSetting: "unknown"
+  readonly property bool autoLocation: locationSetting === "auto"
+  property int locationRetries: 0
 
-  function setConfiguredLocation(next) {
-    var first = !locationRead
-    locationRead = true
-    configuredLocation = next
+  // parsed: Model.parseLocationFile's answer, null when unknown.
+  function readLocationSetting(parsed) {
+    // While a picked place is being saved, a read may have started before
+    // the pick: its answer is stale. The save's end reads the file again.
+    if (locationSaveProc.running) return
+    if (!parsed) {
+      locationSetting = "unknown"
+      if (locationRetries < 8) {
+        locationRetries++
+        locationSettle.restart()
+      }
+      return
+    }
+    locationRetries = 0
+    var wasAuto = autoLocation
+    configuredLocation = parsed
+    locationSetting = Model.isAutoLocation(parsed) ? "auto" : "fixed"
     setLocationIfChanged(Model.effectiveLocation(configuredLocation, detectedLocation))
-    if (autoLocation && (first || !detectedLocation)) detectLocation()
+    // Becoming automatic (at start, or after `--clear`) looks the place up
+    // afresh, as does a reread while no lookup has succeeded yet.
+    if (autoLocation && (!wasAuto || !detectedLocation)) detectLocation()
   }
 
   function setLocationIfChanged(next) {
@@ -1115,7 +1173,7 @@ Scope {
   }
 
   function detectLocation() {
-    if (!locationRead || !autoLocation || offline || geoProc.running) return
+    if (!autoLocation || offline || geoProc.running) return
     geoProc.command = Model.geoCommand(userAgent)
     geoProc.running = true
   }
@@ -1125,6 +1183,8 @@ Scope {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        // The setting may have changed while the lookup ran.
+        if (!root.autoLocation) return
         var place = Model.parseGeoLocation(text)
         if (!place) return
         root.detectedLocation = place
@@ -1135,9 +1195,19 @@ Scope {
 
   Timer {
     interval: 30 * 60000
-    running: root.autoLocation && root.locationRead
+    running: root.autoLocation
     repeat: true
     onTriggered: root.detectLocation()
+  }
+
+  // Reads weather.json again a moment after a change (one that arrives
+  // during a read is not read by it) and after an unknown result, up to
+  // eight times in a row; after that the next change, panel opening or
+  // save reads it.
+  Timer {
+    id: locationSettle
+    interval: 250
+    onTriggered: locationFile.reload()
   }
 
   // The first read can race shell startup (seen with the built-in); one
@@ -1310,7 +1380,10 @@ Scope {
     id: locationSaveProc
     onExited: function(exitCode) {
       if (exitCode !== 0) console.warn("nordic-weather: omarchy-weather-location failed (" + exitCode + ")")
+      // A read may still be under way, which would swallow this one; the
+      // settle read follows it.
       locationFile.reload()
+      locationSettle.restart()
     }
   }
 

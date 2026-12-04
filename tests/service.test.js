@@ -99,3 +99,50 @@ test("Quickshell: linked cache directories are neither loaded nor written", {
     }
   }
 })
+
+test("Quickshell: IP lookup only when weather.json is missing or names no place", {
+  skip: !fs.existsSync("/usr/bin/qs") || !fs.existsSync("/usr/share/omarchy/shell/Commons")
+    || !fs.existsSync("/usr/share/omarchy/bin/omarchy-weather-location") || !fs.existsSync("/usr/bin/jq")
+    ? "Quickshell, Omarchy and jq required" : false
+}, (t) => {
+  for (const [mode, initial] of [["", '{"name":"Fixed","latitude":58,"longitude":12}\n'], ["cold", '{"name":"Cut']]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nordic-location-service-"))
+    try {
+      for (const file of ["Service.qml", "Model.js"])
+        fs.copyFileSync(path.join(__dirname, "..", file), path.join(dir, file))
+      fs.copyFileSync(path.join(__dirname, "qml", "location.qml"), path.join(dir, "shell.qml"))
+      fs.symlinkSync("/usr/share/omarchy/shell/Commons", path.join(dir, "Commons"))
+      const settings = path.join(dir, "home", ".local", "state", "omarchy", "settings")
+      fs.mkdirSync(settings, { recursive: true })
+      fs.writeFileSync(path.join(settings, "weather.json"), initial)
+      // Stand-in curl: logs the request, then answers a new place.
+      const bin = path.join(dir, "bin"), log = path.join(dir, "geo.log")
+      fs.mkdirSync(bin)
+      fs.writeFileSync(log, "")
+      fs.writeFileSync(path.join(bin, "curl"), `#!/bin/bash
+n=$(( $(grep -c geo.omarchy.org "$GEO_LOG") + 1 ))
+echo "$*" >> "$GEO_LOG"
+sleep 0.4
+printf '{"name":"Stubby%d","latitude":59,"longitude":18}' "$n"
+`, { mode: 0o755 })
+      const runtime = path.join(dir, "runtime")
+      fs.mkdirSync(runtime, { mode: 0o700 })
+      const result = spawnSync("qs", ["-p", path.join(dir, "shell.qml"), "--no-color"], {
+        encoding: "utf8", timeout: 20000,
+        env: { ...process.env, HOME: path.join(dir, "home"), PATH: `${bin}:/usr/share/omarchy/bin:${process.env.PATH}`,
+          GEO_LOG: log, LOCATION_TEST_MODE: mode, QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software",
+          XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: path.join(dir, "cache"), QML_DISABLE_DISK_CACHE: "1" }
+      })
+      const output = (result.stdout || "") + (result.stderr || "")
+      if (/LOCATION_SERVICE_OFFLINE/.test(output)) {
+        t.skip("offline: lookups can't be exercised")
+        return
+      }
+      assert.equal(result.status, 0, (result.error || "") + output)
+      assert.match(output, /LOCATION_SERVICE_PASS/, output)
+      assert.doesNotMatch(output, /LOCATION_SERVICE_FAIL|ReferenceError|TypeError|Binding loop/)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
