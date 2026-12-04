@@ -1311,6 +1311,9 @@ Scope {
         pending = text
         return
       }
+      // FileView skips a save of the text it already holds, without
+      // signalling: nothing would end this one.
+      if (text === this.text()) return
       saving = true
       setText(text)
     }

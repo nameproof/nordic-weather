@@ -49,13 +49,23 @@ Scope {
           }
           test.stage = 1
           test.since = Date.now()
-        } else if (Date.now() - test.since > 1500) {
+        } else if (test.stage === 1 && Date.now() - test.since > 1500) {
           cacheOnDisk.reload()
           favoritesOnDisk.reload()
           var cache = JSON.parse(cacheOnDisk.text())
           var favorites = JSON.parse(favoritesOnDisk.text())
           if (cache.prefs.n !== 19) throw new Error("cache ends with save " + cache.prefs.n + ", not the newest")
           if (favorites.length !== 1 || favorites[0].name !== "P19") throw new Error("favourites end with " + JSON.stringify(favorites))
+          // Saving the text the file already holds (FileView skips it
+          // without a signal) must not hold up the next save.
+          service.setFavorites([test.place(19)])
+          service.setFavorites([test.place(20)])
+          test.stage = 2
+          test.since = Date.now()
+        } else if (test.stage === 2 && Date.now() - test.since > 800) {
+          favoritesOnDisk.reload()
+          var after = JSON.parse(favoritesOnDisk.text())
+          if (after[0].name !== "P20") throw new Error("a save after an unchanged one never landed: " + JSON.stringify(after))
           console.log("SAVES_PASS")
           Qt.exit(0)
         }
