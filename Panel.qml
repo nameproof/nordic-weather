@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Effects
 import QtQuick.Shapes
 import Quickshell
+import Quickshell.Io
 import qs.Commons
 import qs.Ui
 import "Model.js" as Model
@@ -766,7 +767,10 @@ Panel {
                 // clipboard on the GUI thread whenever it changes, to see if
                 // paste is possible, so a stalled clipboard owner would
                 // freeze the shell. TextEdit only checks the offered formats
-                // and reads the clipboard when the user pastes.
+                // when the clipboard changes. Its own paste (Ctrl+V, the
+                // middle button) would read the clipboard there too, with no
+                // size limit or overall deadline, so both are read outside
+                // the shell instead (readClipboard).
                 Loader {
                   id: locationLoader
                   active: root.editingLocation
@@ -829,9 +833,9 @@ Panel {
                         }
                         Accessible.name: root.t.searchPlaceholder
                         // One line, at most the search length, as a TextField
-                        // with maximumLength. Paste (pasteOneLine) cleans the
-                        // text before inserting it, as one edit. Anything
-                        // else that brings in more (middle-click, a drop) is
+                        // with maximumLength. A paste (insertPasted) is
+                        // cleaned before it goes in, as one edit. Anything
+                        // else that brings in more (typing, an input method) is
                         // tidied here: what came in past the limit is dropped
                         // (it ends at the cursor), then line breaks and tabs
                         // become spaces. Edited in place, not by assigning
@@ -866,33 +870,58 @@ Panel {
                           tidying = false
                           searchChanged()
                         }
-                        // The clipboard's text, seen first through a hidden
-                        // editor (QML has no clipboard reading of its own).
-                        // One line that fits is pasted as TextEdit does it,
-                        // one edit; anything else is made one line and cut
-                        // to the room left, replacing the selection.
-                        function pasteOneLine() {
-                          pasteBuffer.clear()
-                          pasteBuffer.paste()
-                          var raw = pasteBuffer.text
-                          pasteBuffer.clear()
-                          var start = selectionStart, end = selectionEnd
-                          var room = Math.max(0, Model.MAX_SEARCH_LENGTH - (length - (end - start)))
-                          if (raw.length <= room && !/[\t\r\n\u2028\u2029]/.test(raw)) {
-                            paste()
-                            return
-                          }
-                          var pasted = raw.slice(0, room).replace(/[\t\r\n\u2028\u2029]/g, " ")
-                          if (pasted === "" && start === end) return
+                        // Reads the clipboard (or with primary, the
+                        // selection) through pasteProc. The field as it is
+                        // now is the paste's target; one read at a time.
+                        function readClipboard(primary) {
+                          if (pasteProc.running) return
+                          pasteProc.target = { text: text, start: selectionStart, end: selectionEnd }
+                          pasteProc.command = Model.pasteCommand(primary)
+                          pasteProc.running = true
+                        }
+                        // The read text replaces the selection as one line
+                        // cut to the room left, unless the field changed
+                        // while it was read. One undo step: TextEdit merges
+                        // adjacent inserts with typing before and after
+                        // unless the document is marked unmodified on both
+                        // sides.
+                        function insertPasted(raw, target) {
+                          if (text !== target.text || selectionStart !== target.start || selectionEnd !== target.end) return
+                          var room = Model.MAX_SEARCH_LENGTH - (length - (selectionEnd - selectionStart))
+                          var pasted = Model.oneLinePaste(raw, room)
+                          if (pasted === "") return
                           tidying = true
-                          var edits = 0
-                          if (end > start) { remove(start, end); edits++ }
-                          if (pasted !== "") { insert(start, pasted); edits++ }
-                          cursorPosition = start + pasted.length
-                          tidyEdits = edits - 1
+                          textDocument.modified = false
+                          cursorSelection.text = pasted
+                          textDocument.modified = false
+                          tidyEdits = 0
                           redoEdits = 0
                           tidying = false
                           searchChanged()
+                        }
+                        Process {
+                          id: pasteProc
+                          property var target: null
+                          stdout: StdioCollector {
+                            id: pasteOut
+                            waitForEnd: true
+                          }
+                          onExited: function(exitCode) {
+                            var target = pasteProc.target
+                            pasteProc.target = null
+                            if (exitCode === 0 && target) locationEdit.insertPasted(pasteOut.text, target)
+                          }
+                        }
+                        // The middle button pastes the selection where it
+                        // is clicked; held here so TextEdit never sees it.
+                        MouseArea {
+                          anchors.fill: parent
+                          acceptedButtons: Qt.MiddleButton
+                          onClicked: function(mouse) {
+                            locationEdit.forceActiveFocus()
+                            locationEdit.cursorPosition = locationEdit.positionAt(mouse.x, mouse.y)
+                            locationEdit.readClipboard(true)
+                          }
                         }
                         function undoTidied() {
                           var before = text
@@ -941,7 +970,7 @@ Panel {
                               tidyEdits = 0
                             }
                           } else if (event.matches(StandardKey.Paste)) {
-                            pasteOneLine()
+                            readClipboard(false)
                             event.accepted = true
                           } else if (event.key === Qt.Key_Escape) {
                             if (root.hasLocation) root.cancelEditingLocation()
@@ -966,11 +995,6 @@ Panel {
                           }
                         }
                       }
-                    }
-                    TextEdit {
-                      id: pasteBuffer
-                      visible: false
-                      textFormat: TextEdit.PlainText
                     }
                     Text {
                       x: locationFlick.x

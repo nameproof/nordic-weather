@@ -294,6 +294,71 @@ test("search text is trimmed, capped and well-formed before it becomes a curl ar
   }
 })
 
+test("pasted text becomes one line cut to the room left", () => {
+  const pair = "\u{1F327}"
+  assert.equal(M.oneLinePaste("Malmö", 100), "Malmö")
+  assert.equal(M.oneLinePaste("Gamla\r\nStan\tSthlm\n", 100), "Gamla Stan Sthlm ")
+  assert.equal(M.oneLinePaste("a\u2028b\u2029c\rd", 100), "a b c d")
+  assert.equal(M.oneLinePaste("Stockholm", 5), "Stock")
+  assert.equal(M.oneLinePaste("ab" + pair, 3), "ab")  // the pair would straddle the room
+  assert.equal(M.oneLinePaste("ab" + pair, 4), "ab" + pair)
+  assert.equal(M.oneLinePaste("Oslo", 0), "")
+  assert.equal(M.oneLinePaste("Oslo", -3), "")
+  assert.equal(M.oneLinePaste("", 10), "")
+  // MAX_SEARCH_LENGTH units fit in the byte cap in any UTF-8 encoding.
+  assert.ok(Buffer.byteLength("ࠀ".repeat(M.MAX_SEARCH_LENGTH)) <= M.PASTE_MAX_BYTES)
+})
+
+test("the paste read is capped, has one deadline and fails on timeouts", () => {
+  const dir = temp()
+  const log = path.join(dir, "args")
+  // A wl-paste stand-in that, like the real one, copies through a forked child.
+  // MODE: text prints a line; big prints 64 KB; trickle sends a byte every
+  // 0.3 s forever; utf8-missing fails for the UTF-8 type only; empty fails.
+  fs.writeFileSync(path.join(dir, "wl-paste"), `#!/bin/bash
+echo "$*" >> "${log}"
+case "$MODE" in
+  text) printf 'Gamla stan\\n' ;;
+  big) ( head -c 65536 /dev/zero | tr '\\0' x ) & wait ;;
+  trickle) ( while true; do printf A; sleep 0.3; done ) & wait ;;
+  utf8-missing) [[ "$*" == *charset* ]] && exit 1; printf Visby ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 })
+  const run = (mode, primary) => {
+    fs.rmSync(log, { force: true })
+    const started = Date.now()
+    const r = execute(M.pasteCommand(primary), { ...process.env, PATH: `${dir}:${process.env.PATH}`, MODE: mode })
+    const args = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n") : []
+    return { ...r, ms: Date.now() - started, args }
+  }
+
+  let r = run("text", false)
+  assert.equal(r.status, 0)
+  assert.equal(r.stdout, "Gamla stan\n")
+  assert.deepEqual(r.args, ["--no-newline --type text/plain;charset=utf-8"])
+
+  r = run("text", true)
+  assert.deepEqual(r.args, ["--no-newline --primary --type text/plain;charset=utf-8"])
+
+  r = run("utf8-missing", false)
+  assert.equal(r.status, 0)
+  assert.equal(r.stdout, "Visby")
+  assert.deepEqual(r.args, ["--no-newline --type text/plain;charset=utf-8", "--no-newline --type text/plain"])
+
+  r = run("big", false)
+  assert.equal(r.status, 0)
+  assert.equal(r.stdout, "x".repeat(M.PASTE_MAX_BYTES))
+
+  r = run("trickle", false)
+  assert.notEqual(r.status, 0)
+  assert.ok(r.ms < 3000, `took ${r.ms} ms`)
+
+  r = run("empty", false)
+  assert.notEqual(r.status, 0)
+  assert.equal(r.stdout, "")
+})
+
 test("forecast expansion bounds steps, symbols and nested measurements", () => {
   const step = { data: { instant: { details: { air_temperature: 12 } },
     next_1_hours: { summary: { symbol_code: "clearsky_day" }, details: { precipitation_amount: 0 } } } }

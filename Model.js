@@ -541,6 +541,32 @@ function searchQuery(text) {
   return out.trim()
 }
 
+// The location field's paste, read outside the shell: wl-paste asks for
+// plain text (what TextEdit's own paste takes), the whole read has one
+// second and stops at PASTE_MAX_BYTES (MAX_SEARCH_LENGTH UTF-16 units are
+// at most 300 bytes of UTF-8), and pipefail makes a timed-out or failed
+// read exit non-zero. timeout signals its whole process group, so wl-paste
+// and the cat it forks end in time even when the shell kills the bash
+// above them.
+var PASTE_MAX_BYTES = 1024
+
+function pasteCommand(primary) {
+  var read = "wl-paste --no-newline" + (primary ? " --primary" : "") + " --type "
+  return ["bash", "-o", "pipefail", "-c",
+          "timeout 1 sh -c '" + read + "\"text/plain;charset=utf-8\" 2>/dev/null || " + read
+          + "text/plain 2>/dev/null' | head -c " + PASTE_MAX_BYTES]
+}
+
+// Pasted text as one line for the location field: each line break (CRLF
+// as one) and tab becomes a space, then it is cut to the room left
+// without splitting a surrogate pair.
+function oneLinePaste(raw, room) {
+  var line = String(raw || "").replace(/\r\n/g, " ").replace(/[\t\r\n\u2028\u2029]/g, " ")
+  var cut = line.slice(0, Math.max(0, room))
+  var last = cut.charCodeAt(cut.length - 1)
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut
+}
+
 function geocodeUrl(query, lang) {
   return "https://geocoding-api.open-meteo.com/v1/search?name=" + encodeURIComponent(searchQuery(query))
     + "&count=6&format=json&language=" + strings(lang).geocode
@@ -3047,6 +3073,9 @@ if (typeof module !== "undefined") {
     sunUrl: sunUrl,
     moonUrl: moonUrl,
     MAX_SEARCH_LENGTH: MAX_SEARCH_LENGTH,
+    PASTE_MAX_BYTES: PASTE_MAX_BYTES,
+    pasteCommand: pasteCommand,
+    oneLinePaste: oneLinePaste,
     searchQuery: searchQuery,
     geocodeUrl: geocodeUrl,
     geocodeCommand: geocodeCommand,
