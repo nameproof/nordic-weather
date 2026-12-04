@@ -811,11 +811,19 @@ Scope {
   // decodable. The named frame files are deleted (only composed frames,
   // f_*.png in tilesDir), then the loops built on them dropped and tiles and
   // frames checked again, so they are made anew rather than held or reused.
-  // At most three times per radar (yrRadarKey): a frame that still fails
-  // then waits for the next radar.
+  // At most three times per radar (yrRadarKey): if a frame still fails,
+  // the radar is dropped and not assembled again (yrRadarFailed), so
+  // nothing that can't load is held and the next radar shows at once.
   property int yrRepairCount: 0
+  property bool yrRadarFailed: false
   function radarImagesFailed(files) {
-    if (yrRepairCount >= 3 || frameRemoveProc.running) return
+    if (frameRemoveProc.running) return
+    if (yrRepairCount >= 3) {
+      console.warn("nordic-weather: radar frames still fail to load, waiting for the next radar")
+      yrRadarFailed = true
+      dropYrLoops()
+      return
+    }
     yrRepairCount++
     console.warn("nordic-weather: radar frame images failed to load, making them again (" + yrRepairCount + "/3)")
     var paths = (files || []).filter(Model.isRadarFrameFile).map(function(name) { return tilesDir + "/" + name })
@@ -941,6 +949,7 @@ Scope {
     yrRetry.stop()
     yrRetryCount = 0
     yrRepairCount = 0
+    yrRadarFailed = false
     Qt.callLater(maybeDownloadYrTiles)
     Qt.callLater(maybeComposeYrFrames)
   }
@@ -1011,7 +1020,7 @@ Scope {
   property int yrComposedCount: 0
 
   function maybeComposeYrFrames() {
-    if (!yrRadarActive || yrViewKey === "" || yrFramesProc.running) return
+    if (!yrRadarActive || yrViewKey === "" || yrFramesProc.running || yrRadarFailed) return
     var n = yrRadar.frames.length
     var composed = yrComposedKey === yrRadarKey ? yrComposedCount : 0
     var progressive = !(yrShownValid && !yrShown.partial)

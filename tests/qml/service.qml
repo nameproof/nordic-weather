@@ -286,9 +286,12 @@ Scope {
       service.radarImagesFailed([])
       next()
     } else if (stage === 15 && service.yrRepairCount === 3 && Date.now() - since > 300) {
-      // A frame that keeps failing: repairs stop until the radar changes.
+      // A frame that keeps failing: repairs stop and the radar is dropped,
+      // so nothing broken is held in front of the next one.
+      service.yrShown = loop("still broken", [0, 300000])
       service.radarImagesFailed([])
       check(service.yrRepairCount === 3, "repairs are bounded per radar")
+      check(service.yrRadarFailed && !service.yrShownValid, "a radar that keeps failing is dropped")
       console.log("RADAR_SERVICE_PASS")
       Qt.quit()
     }
