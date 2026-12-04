@@ -1089,11 +1089,13 @@ function unsetLocation() {
   return { name: "", latitude: null, longitude: null }
 }
 
-// Whether a path is really missing: prints "present" when stat sees it,
-// "absent" for ENOENT (it, or a folder above it, does not exist) and
-// "unknown" for anything else, such as a folder that can't be searched.
+// Whether a path is really missing, following links (as Quickshell's
+// FileView does, so a dangling link is missing to both): prints "present"
+// when stat sees it, "absent" for ENOENT (it, its link target or a folder
+// above it does not exist) and "unknown" for anything else, such as a
+// folder that can't be searched.
 function absenceCommand(path) {
-  var script = 'out=$(LC_ALL=C stat -- "$1" 2>&1 >/dev/null) && { echo present; exit 0; }\n'
+  var script = 'out=$(LC_ALL=C stat -L -- "$1" 2>&1 >/dev/null) && { echo present; exit 0; }\n'
     + 'case $out in *"No such file or directory"*) echo absent ;; *) echo unknown ;; esac\n'
   return ["bash", "-c", script, "bash", String(path)]
 }

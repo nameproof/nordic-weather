@@ -774,6 +774,13 @@ test("location file and geocoding", () => {
     assert.equal(probe(path.join(home, "gone", "weather.json")), "absent")
     fs.writeFileSync(file, "{}")
     assert.equal(probe(file), "present")
+    // Links are followed, as Quickshell does: a dangling one is missing.
+    const link = path.join(dir, "link.json")
+    fs.symlinkSync(file, link)
+    assert.equal(probe(link), "present")
+    fs.rmSync(file)
+    assert.equal(probe(link), "absent")
+    fs.writeFileSync(file, "{}")
     if (process.getuid() !== 0) {
       fs.chmodSync(dir, 0o000)
       try { assert.equal(probe(file), "unknown") } finally { fs.chmodSync(dir, 0o755) }

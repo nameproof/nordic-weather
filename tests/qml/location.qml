@@ -107,7 +107,7 @@ Scope {
       sh('chmod 000 "$(dirname "$1")"')
       return false
     case 6:
-      if (!waited(700)) return false
+      if (!waited(1500)) return false
       check(service.locationSetting === "unknown", "a hidden file is unknown, not missing")
       check(shown() === "Fixed2", "a hidden file keeps the place shown")
       check(lookups() === 0, "no lookup for a hidden file")
@@ -117,9 +117,22 @@ Scope {
     case 7:
       if (service.locationSetting !== "fixed" || shown() !== "Fixed2") return false
       next()
+      // Cleared, then set again while stat (0.6 s late here) still answers
+      // for the cleared file: that answer is out of date.
+      sh('omarchy-weather-location --clear; sleep 0.15; omarchy-weather-location --set Fixed3 61,16')
+      return false
+    case 8:
+      if (service.locationSetting !== "fixed" || shown() !== "Fixed3") return false
+      next()
+      return false
+    case 9:
+      if (!waited(1000)) return false
+      check(service.locationSetting === "fixed" && shown() === "Fixed3", "a late missing answer does not undo a newer place")
+      check(lookups() === 0, "no lookup from a late missing answer")
+      next()
       sh('omarchy-weather-location --clear')
       return false
-    case 8:  // Cleared: automatic, looked up afresh.
+    case 10:  // Cleared: automatic, looked up afresh.
       if (service.locationSetting !== "auto" || shown() !== "Stubby1") return false
       check(lookups() === 1, "one lookup on becoming automatic")
       next()
@@ -127,19 +140,19 @@ Scope {
       service.detectLocation()
       sh('printf "{" > "$1"')
       return false
-    case 9:
+    case 11:
       if (service.locationSetting !== "unknown" || lookups() !== 2) return false
       service.detectLocation()
       next()
       return false
-    case 10:
+    case 12:
       if (!waited(900)) return false
       check(shown() === "Stubby1", "a lookup finishing while unknown does not land")
       check(lookups() === 2, "no lookup while unknown")
       next()
       sh('printf "{}" > "$1"')
       return false
-    case 11:  // Valid and naming no place: automatic again, looked up afresh.
+    case 13:  // Valid and naming no place: automatic again, looked up afresh.
       if (service.locationSetting !== "auto" || lookups() !== 3) return false
       // A place picked while that lookup runs wins over it.
       service.pickSuggestion({ name: "Picked", latitude: 60, longitude: 15 })
@@ -149,11 +162,18 @@ Scope {
       check(service.locationSetting === "fixed", "a stale read does not undo a pick")
       next()
       return false
-    case 12:
+    case 14:
       if (!waited(900)) return false
       check(shown() === "Picked", "a lookup finishing after a pick does not land")
       check(service.locationSetting === "fixed" && service.configuredLocation.name === "Picked", "the pick is read back")
       check(lookups() === 3, "no lookup for a picked place")
+      next()
+      // A dangling link is missing (to Quickshell and stat alike): automatic.
+      sh('rm -f "$1"; ln -s "$1.gone" "$1"')
+      return false
+    case 15:
+      if (service.locationSetting !== "auto" || shown() !== "Stubby4") return false
+      check(lookups() === 4, "one lookup for a dangling link")
       return true
     }
     return false
@@ -166,7 +186,7 @@ Scope {
     onTriggered: {
       if (test.busy) return
       try {
-        if (Date.now() - test.started > 15000) throw new Error("timed out")
+        if (Date.now() - test.started > 25000) throw new Error("timed out")
         if (test.mode === "cold" ? test.cold() : test.step()) {
           console.log("LOCATION_SERVICE_PASS")
           Qt.exit(0)

@@ -1091,25 +1091,45 @@ Scope {
     watchChanges: true
     printErrors: false
     onFileChanged: {
+      root.locationEpoch++
       root.locationRetries = 0
       reload()
       locationSettle.restart()
     }
-    onLoaded: root.readLocationSetting(Model.parseLocationFile(text()))
+    onLoaded: {
+      root.locationEpoch++
+      root.readLocationSetting(Model.parseLocationFile(text()))
+    }
     // Only a missing file means no place set (confirmAbsent); any other
     // failure is unknown.
     onLoadFailed: function(error) {
-      if (error === FileViewError.FileNotFound) root.confirmAbsent()
-      else root.readLocationSetting(null)
+      if (error === FileViewError.FileNotFound) {
+        root.notFoundEpoch = root.locationEpoch
+        root.confirmAbsent()
+      } else {
+        root.locationEpoch++
+        root.readLocationSetting(null)
+      }
     }
   }
 
+  // Counts changes to weather.json and reads of it that found it, so an
+  // answer about it that took a while can tell whether it is still the
+  // latest (another read finding nothing agrees with it).
+  property int locationEpoch: 0
+  property int notFoundEpoch: -1
+  property int absenceEpoch: -1
+
   // Quickshell reports a file it can't see as not found, also when a folder
-  // above it can't be searched. stat tells the two apart (Model.absenceCommand):
-  // only a missing file is no place set, a file there after all is read again,
-  // anything else is unknown.
+  // above it can't be searched. stat, following links as Quickshell does,
+  // tells the two apart (Model.absenceCommand): only a missing file is no
+  // place set; one there after all, or any other answer, is unknown and
+  // read again within the same limit. An answer that arrives after a newer
+  // change or read is dropped; if that newer read also found nothing, it
+  // is asked again.
   function confirmAbsent() {
     if (absenceProbe.running) return
+    absenceEpoch = locationEpoch
     absenceProbe.command = Model.absenceCommand(locationFile.path)
     absenceProbe.running = true
   }
@@ -1119,10 +1139,11 @@ Scope {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        var answer = text.trim()
-        if (answer === "absent") root.readLocationSetting(Model.unsetLocation())
-        else if (answer === "present") locationFile.reload()
-        else root.readLocationSetting(null)
+        if (root.absenceEpoch !== root.locationEpoch) {
+          if (root.notFoundEpoch === root.locationEpoch) Qt.callLater(root.confirmAbsent)
+          return
+        }
+        root.readLocationSetting(text.trim() === "absent" ? Model.unsetLocation() : null)
       }
     }
   }

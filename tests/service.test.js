@@ -125,10 +125,17 @@ echo "$*" >> "$GEO_LOG"
 sleep 0.4
 printf '{"name":"Stubby%d","latitude":59,"longitude":18}' "$n"
 `, { mode: 0o755 })
+      // Stand-in stat: the real answer, 0.6 s late.
+      fs.writeFileSync(path.join(bin, "stat"), `#!/bin/bash
+out=$(/usr/bin/stat "$@" 2>&1 >/dev/null); rc=$?
+sleep 0.6
+[ -n "$out" ] && printf '%s\\n' "$out" >&2
+exit $rc
+`, { mode: 0o755 })
       const runtime = path.join(dir, "runtime")
       fs.mkdirSync(runtime, { mode: 0o700 })
       const result = spawnSync("qs", ["-p", path.join(dir, "shell.qml"), "--no-color"], {
-        encoding: "utf8", timeout: 20000,
+        encoding: "utf8", timeout: 30000,
         env: { ...process.env, HOME: path.join(dir, "home"), PATH: `${bin}:/usr/share/omarchy/bin:${process.env.PATH}`,
           GEO_LOG: log, LOCATION_TEST_MODE: mode, QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software",
           XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: path.join(dir, "cache"), QML_DISABLE_DISK_CACHE: "1" }
@@ -142,6 +149,8 @@ printf '{"name":"Stubby%d","latitude":59,"longitude":18}' "$n"
       assert.match(output, /LOCATION_SERVICE_PASS/, output)
       assert.doesNotMatch(output, /LOCATION_SERVICE_FAIL|ReferenceError|TypeError|Binding loop/)
     } finally {
+      // A failed run may leave the settings folder unsearchable.
+      try { fs.chmodSync(path.join(dir, "home", ".local", "state", "omarchy", "settings"), 0o755) } catch {}
       fs.rmSync(dir, { recursive: true, force: true })
     }
   }
