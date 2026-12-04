@@ -20,14 +20,16 @@ TestCase {
     compare(Model.parseJson(list(Model.MAX_JSON_ARRAY)).length, Model.MAX_JSON_ARRAY)
   }
 
-  // The warning store at the full vertex budget, one ring per provider,
-  // reads back.
+  // The warning store at two providers' full budgets, in rings of the
+  // largest size, reads back.
   function test_fullWarningStoreReadsBack() {
     var ring = []
-    var n = Model.MAX_WARNING_VERTICES
+    var n = Model.MAX_RING_VERTICES
     for (var i = 0; i < n; i++) ring.push(12 + i / n, 57 + i / n)
+    var polygons = []
+    for (var k = 0; k < Model.MAX_WARNING_VERTICES / n; k++) polygons.push([ring])
     var warning = { id: "smhi:1:2", level: 2, title: { sv: "Vind" }, advice: {}, startMs: null,
-                    endMs: Date.now() + 3600000, areas: [{ name: {}, polygons: [[ring]] }] }
+                    endMs: Date.now() + 3600000, areas: [{ name: {}, polygons: polygons }] }
     var text = Model.warningStoreText({
       smhi: { key: "s", etag: "", lastModified: "", warnings: [warning] },
       fmi: { key: "f", etag: "", lastModified: "", ids: [], warnings: [Object.assign({}, warning, { id: "fmi:x" })] }

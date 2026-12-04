@@ -1749,10 +1749,12 @@ var WARNING_PROVIDER_NAMES = { smhi: "SMHI", met: "MET Norway", fmi: "FMI" }
 var SMHI_SEA_EVENTS = ["WIND_SEA", "ICE_ACCRETION"]
 var WARNING_LEVELS = { yellow: 1, orange: 2, red: 3 }
 var MAX_WARNINGS = 64
-// Per provider. Real rings have hundreds of vertices (SMHI's and FMI's
-// largest about 730 in December 2026); a ring is stored as one list of
-// coordinates, twice this long, which parseJson must be able to read back.
-var MAX_WARNING_VERTICES = 100000
+// Per provider, all rings together. Real rings have hundreds of vertices
+// (SMHI's and FMI's largest about 730 in December 2026).
+var MAX_WARNING_VERTICES = 400000
+// Per ring: a ring is stored as one list of coordinates, twice this long,
+// which parseJson must be able to read back (MAX_JSON_ARRAY).
+var MAX_RING_VERTICES = 100000
 var MAX_WARNING_TEXT_CHARS = 1500
 // Country outlines (map/countries.json, scripts/build-countries.py): a point
 // within errorKm + this of a shared border is in both countries, since the
@@ -1874,7 +1876,7 @@ function geoJsonPolygons(geometry, budget) {
     var poly = []
     for (var r = 0; r < rings.length; r++) {
       var ring = rings[r]
-      if (!Array.isArray(ring) || ring.length < 4 || (budget.left -= ring.length) < 0) return
+      if (!Array.isArray(ring) || ring.length < 4 || ring.length > MAX_RING_VERTICES || (budget.left -= ring.length) < 0) return
       var flatRing = []
       for (var k = 0; k < ring.length; k++) {
         var pt = ring[k]
@@ -2071,7 +2073,7 @@ var FMI_LANGS = { "fi-FI": "fi", "sv-FI": "sv", "en-GB": "en" }
 // CAP polygon "lat,lon lat,lon …" → flat [lon, lat, …] ring, or null.
 function capRing(text, budget) {
   var pairs = String(text).trim().split(/\s+/)
-  if (pairs.length < 4 || (budget.left -= pairs.length) < 0) return null
+  if (pairs.length < 4 || pairs.length > MAX_RING_VERTICES || (budget.left -= pairs.length) < 0) return null
   var ring = []
   for (var i = 0; i < pairs.length; i++) {
     var ll = pairs[i].split(",")
@@ -2226,7 +2228,8 @@ function storedWarning(w, budget) {
       if (!Array.isArray(rings)) return null
       for (var r = 0; r < rings.length; r++) {
         var ring = rings[r]
-        if (!Array.isArray(ring) || ring.length < 8 || ring.length % 2 || (budget.left -= ring.length / 2) < 0
+        if (!Array.isArray(ring) || ring.length < 8 || ring.length % 2 || ring.length > 2 * MAX_RING_VERTICES
+            || (budget.left -= ring.length / 2) < 0
             || !ring.every(isNum)) return null
       }
       polygons.push(rings.map(function(ring) { return ring.slice() }))
@@ -3159,6 +3162,7 @@ if (typeof module !== "undefined") {
     MAX_SEARCH_LENGTH: MAX_SEARCH_LENGTH,
     MAX_JSON_ARRAY: MAX_JSON_ARRAY,
     MAX_WARNING_VERTICES: MAX_WARNING_VERTICES,
+    MAX_RING_VERTICES: MAX_RING_VERTICES,
     jsonArraysWithin: jsonArraysWithin,
     parseJson: parseJson,
     PASTE_MAX_BYTES: PASTE_MAX_BYTES,
