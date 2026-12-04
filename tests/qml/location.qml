@@ -19,7 +19,9 @@ Scope {
   Weather.Service {
     id: service
     function maybeFetch(force) {}
+    onLocationSettingChanged: test.settings.push(locationSetting)
   }
+  property var settings: []
   FileView {
     id: geoLog
     path: Quickshell.env("GEO_LOG")
@@ -174,6 +176,16 @@ Scope {
     case 15:
       if (service.locationSetting !== "auto" || shown() !== "Stubby4") return false
       check(lookups() === 4, "one lookup for a dangling link")
+      next()
+      // Replaced whole (renamed into place, never empty): the setting is
+      // unknown from the change until the new place is read.
+      test.settings = []
+      sh('printf \'{"name":"Atomic","latitude":61,"longitude":17}\' > "$1.new" && mv -f "$1.new" "$1"')
+      return false
+    case 16:
+      if (service.locationSetting !== "fixed" || shown() !== "Atomic") return false
+      check(test.settings.indexOf("unknown") >= 0 && test.settings.indexOf("auto") < 0, "unknown between auto and fixed: " + test.settings)
+      check(lookups() === 4, "no lookup while the change is read")
       return true
     }
     return false

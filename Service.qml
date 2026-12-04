@@ -1105,8 +1105,11 @@ Scope {
     path: Quickshell.env("HOME") + "/.local/state/omarchy/settings/weather.json"
     watchChanges: true
     printErrors: false
+    // Unknown until the change is read: nothing may start a lookup on the
+    // setting from before it.
     onFileChanged: {
       root.locationEpoch++
+      root.locationSetting = "unknown"
       root.locationRetries = 0
       reload()
       locationSettle.restart()
