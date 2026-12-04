@@ -123,11 +123,11 @@ Item {
     // the service can reload instead of holding on it.
     function test_missing_frame_is_reported() {
       ignoreWarning(/.*Cannot open:.*f_98_test.png/)
-      var buffers = makeImages(loop("gone", [98, 99]))
+      var buffers = makeImages(loop("gone", [98, 4]))
       var spy = createTemporaryObject(spyComponent, tests, { target: buffers, signalName: "failed" })
       spy.wait(2000)
       verify(spy.count >= 1, "the missing frame is reported")
-      compare(spy.signalArguments[0][0].indexOf("f_98_test.png") >= 0, true, "by its file name")
+      compare(spy.signalArguments[0][0], ["f_98_test.png"], "by its file name, the loaded one left out")
     }
 
     function test_single_frame_and_unload() {
