@@ -2830,17 +2830,37 @@ function radarDelayNote(newestMs, nowMs, lang) {
   return fill(strings(lang).radarFrom, { time: localClock(newestMs) })
 }
 
+// A nowcast starts at the observation it was made from (its first frame is
+// that observation). The two indexes can update at different times, so a
+// fetch may bring observations newer than the nowcast's start. When the
+// nowcast starts at most this long before the newest observation, with
+// that observation among them, and its frames take the place of every
+// newer observation and run past the newest, the loop leaves those
+// observations out, so the forecast follows on from the frame it was made
+// from. Otherwise no observation is left out for the nowcast.
+var RADAR_NOWCAST_LAG_MS = 15 * 60000
+
 // Observations, then nowcast frames after the last observation.
 // nowIndex is the last observed frame (-1 without observations).
 function radarFrames(obsText, nowcastText, nowMs) {
   if (!isNum(nowMs)) nowMs = Date.now()
+  var nowcast = parseTileIndex(nowcastText, nowMs)
+  var start = nowcast.length ? nowcast[0].timeMs : Infinity
   var obs = parseTileIndex(obsText, nowMs).filter(function(f) { return f.timeMs <= nowMs + LIGHTNING_FRAME_MS })
-    .slice(-MAX_RADAR_OBSERVATIONS)
+  var newest = obs.length ? obs[obs.length - 1].timeMs : -Infinity
+  if (newest > start && newest - start <= RADAR_NOWCAST_LAG_MS && obs.some(function(f) { return f.timeMs === start })) {
+    var forecastTimes = {}
+    nowcast.slice(1, 1 + MAX_RADAR_FORECASTS).forEach(function(f) { forecastTimes[f.timeMs] = true })
+    var replaced = obs.filter(function(f) { return f.timeMs > start })
+    var lastForecast = nowcast[Math.min(nowcast.length - 1, MAX_RADAR_FORECASTS)].timeMs
+    if (lastForecast > newest && replaced.every(function(f) { return forecastTimes[f.timeMs] }))
+      obs = obs.filter(function(f) { return f.timeMs <= start })
+  }
+  obs = obs.slice(-MAX_RADAR_OBSERVATIONS)
   var lastObs = obs.length ? obs[obs.length - 1].timeMs : -Infinity
   var frames = []
   for (var i = 0; i < obs.length; i++)
     frames.push({ timeMs: obs[i].timeMs, template: obs[i].template, runId: obs[i].runId, forecast: false })
-  var nowcast = parseTileIndex(nowcastText, nowMs)
   var forecastCount = 0
   for (var j = 0; j < nowcast.length && forecastCount < MAX_RADAR_FORECASTS; j++) {
     if (nowcast[j].timeMs > lastObs) {
@@ -2946,6 +2966,15 @@ function radarDownloads(radarTiles, frames) {
 // a second, is costly; one image the size of the map decodes ≈3× faster.
 // ImageMagick (in Omarchy's base packages) assembles each frame once, in the
 // background, after its tiles are downloaded.
+//
+// yr.no's tiles use a few flat colours: black (dry), white (outside
+// coverage) and the rain palette. Scaled as they are, those would blend at
+// every edge into colours that are none of them (rain fading into white
+// reads as pale rain). So each frame is split before scaling: a rain image
+// (palette colour, with dry and no-coverage transparent) and, for the
+// loop's coverage frame, a mask (white outside coverage, black inside).
+// Both are scaled by area averaging, so an edge pixel holds how much of it
+// is rain or outside coverage, and the shader draws exactly that.
 
 // Identifies a map view's geometry, so frames are rebuilt for a new view.
 function mapViewKey(view, width, height) {
@@ -2953,7 +2982,11 @@ function mapViewKey(view, width, height) {
 }
 
 function radarFrameFile(frame, viewKey) {
-  return "f_" + radarFrameId(frame) + "_" + viewKey + ".png"
+  return "f_rain_" + radarFrameId(frame) + "_" + viewKey + ".png"
+}
+
+function radarMaskFile(frame, viewKey) {
+  return "f_mask_" + radarFrameId(frame) + "_" + viewKey + ".png"
 }
 
 // A composed frame's file name, as the compose step accepts them: nothing
@@ -2979,29 +3012,36 @@ function fileUrl(path) {
   return "file://" + String(path).split("/").map(encodeURIComponent).join("/")
 }
 
-// One argument per frame: "frameFile|tileFile:left:top|…" (the radar view's
-// tiles for that frame).
-function frameComposeSpecs(radarTiles, frames, viewKey) {
-  var specs = []
-  for (var f = 0; f < frames.length; f++) {
-    var parts = [radarFrameFile(frames[f], viewKey)]
+// One argument per image: "imageFile|tileFile:left:top|…" (the radar
+// view's tiles for that frame). A rain image for each frame, then, given
+// coverageFrame, the mask of that frame.
+function frameComposeSpecs(radarTiles, frames, viewKey, coverageFrame) {
+  var spec = function(file, frame) {
+    var parts = [file]
     for (var i = 0; i < radarTiles.length; i++) {
       var t = radarTiles[i]
-      parts.push(radarTileFile(t, frames[f]) + ":" + t.left + ":" + t.top)
+      parts.push(radarTileFile(t, frame) + ":" + t.left + ":" + t.top)
     }
-    specs.push(parts.join("|"))
+    return parts.join("|")
   }
+  var specs = []
+  for (var f = 0; f < frames.length; f++) specs.push(spec(radarFrameFile(frames[f], viewKey), frames[f]))
+  if (coverageFrame) specs.push(spec(radarMaskFile(coverageFrame, viewKey), coverageFrame))
   return specs
 }
 
-// Assemble missing frames (4 at a time) on a black background, like the
-// tiles themselves, scaling tiles to the view's tile size. A frame with a
-// tile missing is left out rather than drawn with a hole. Only decode PNG
-// tiles of at most 256x256, with a bounded canvas and pixel cache. Temporary
-// output lives in a fresh private directory, never a planted .part link.
-// Frames and work folders older than 2 h are pruned first, so a frame
-// still wanted is assembled again rather than counted and then deleted.
-// Prints "<frames> <frames on disk>".
+// Assemble missing images (4 at a time), scaling tiles to the view's tile
+// size by area averaging (-scale: exact pixel overlap; a 2x enlargement
+// repeats each pixel). A rain image (f_rain_*) keeps the palette colours
+// and makes dry and no-coverage transparent, on a transparent background.
+// A mask (f_mask_*) keeps only no-coverage, white, with the rest black, as
+// one grey channel. An image with a tile missing is left out rather than
+// drawn with a hole. Only decode PNG tiles of at most 256x256, with a
+// bounded canvas and pixel cache. Temporary output lives in a fresh
+// private directory, never a planted .part link. Images and work folders
+// older than 2 h are pruned first, so an image still wanted is assembled
+// again rather than counted and then deleted.
+// Prints "<images> <images on disk>".
 function frameComposeCommand(dir, width, height, tilePx, specs) {
   if (!(width >= 1 && width <= 1024 && height >= 1 && height <= 1024 && tilePx >= 1 && tilePx <= 512))
     return ["false"]
@@ -3019,18 +3059,23 @@ function frameComposeCommand(dir, width, height, tilePx, specs) {
       '  [[ ${parts[0]} =~ ^f_[[:alnum:]_-]+[.]png$ ]] || return 1',
       '  local out="$dir/${parts[0]}" tmp="$work/${parts[0]}"',
       '  [[ -f $out && -s $out && ! -L $out ]] && return 0',
-      '  local args=(-size "${w}x${h}" xc:black) p f l t',
+      '  local canvas=none split=(-transparent black -transparent white) opts=() kind=PNG32',
+      '  if [[ ${parts[0]} == f_mask_* ]]; then',
+      '    canvas=black split=(-fill black +opaque white)',
+      '    opts=(-colorspace Gray -depth 8 -define png:color-type=0) kind=PNG',
+      '  fi',
+      '  local args=(-size "${w}x${h}" "xc:$canvas") p f l t',
       '  for p in "${parts[@]:1}"; do',
       '    IFS=: read -r f l t <<< "$p"',
       '    [[ $f =~ ^r_[[:alnum:]_-]+[.]png$ ]] || return 1',
       '    [[ -f $dir/$f && -s $dir/$f && ! -L $dir/$f ]] || return 0',
       '    args+=("(" -limit width 256 -limit height 256 "png:$dir/$f"',
-      '      -limit width 1024 -limit height 1024 -resize "${px}x${px}!" ")"',
+      '      -limit width 1024 -limit height 1024 "${split[@]}" -scale "${px}x${px}!" ")"',
       '      -geometry "$(printf "%+d%+d" "$l" "$t")" -composite)',
       '  done',
       '  magick -limit thread 1 -limit time 10 -limit width 1024 -limit height 1024 \\',
       '    -limit memory 128MiB -limit map 0 -limit disk 0 -limit list-length 2 \\',
-      '    "${args[@]}" -define png:compression-level=1 "PNG24:$tmp" 2>/dev/null \\',
+      '    "${args[@]}" "${opts[@]}" -define png:compression-level=1 "$kind:$tmp" 2>/dev/null \\',
       '    && mv -fT -- "$tmp" "$out" || rm -f -- "$tmp"',
       '}',
       'n=0',
@@ -3233,6 +3278,7 @@ if (typeof module !== "undefined") {
     radarFrameAt: radarFrameAt,
     mapViewKey: mapViewKey,
     radarFrameFile: radarFrameFile,
+    radarMaskFile: radarMaskFile,
     isRadarFrameFile: isRadarFrameFile,
     frameRemoveCommand: frameRemoveCommand,
     fileUrl: fileUrl,

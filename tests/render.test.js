@@ -14,9 +14,17 @@ test("Qt RHI: radar rain and no-coverage pixels", {
   try {
     fs.copyFileSync(path.join(__dirname, "qml", "tst_Render.qml"), path.join(dir, "tst_Render.qml"))
     fs.copyFileSync(path.join(__dirname, "..", "shaders", "radar.frag.qsb"), path.join(dir, "radar.qsb"))
-    execFileSync("magick", ["-size", "64x64", "xc:black", "-fill", "blue", "-draw", "rectangle 16,16 31,47", path.join(dir, "a.png")])
-    execFileSync("magick", ["-size", "64x64", "xc:black", "-fill", "white", "-draw", "rectangle 0,0 31,63", path.join(dir, "c.png")])
-    execFileSync("magick", ["-size", "64x64", "xc:#91e4ff", "-fill", "#0055ff", "-draw", "rectangle 32,0 63,63", path.join(dir, "tones.png")])
+    // Rain images as composed (Model.frameComposeCommand): palette colours,
+    // transparent where dry; masks: one grey channel, white outside coverage.
+    const png = (args, file) => execFileSync("magick", ["-size", "64x64", ...args, path.join(dir, file)])
+    png(["xc:none", "-fill", "blue", "-draw", "rectangle 16,16 31,47"], "a.png")
+    png(["xc:none", "-fill", "#91e4ff", "-draw", "rectangle 0,0 31,63", "-fill", "#0055ff", "-draw", "rectangle 32,0 63,63"], "tones.png")
+    png(["xc:#7a0087"], "purple.png")
+    png(["xc:rgba(0,85,255,0.5)"], "half.png")
+    const grey = ["-colorspace", "Gray", "-depth", "8", "-define", "png:color-type=0"]
+    png(["xc:black", "-fill", "white", "-draw", "rectangle 0,0 31,63", ...grey], "c.png")
+    png(["xc:black", ...grey], "none.png")
+    png(["xc:gray(50%)", ...grey], "mid.png")
     const runtime = path.join(dir, "runtime")
     fs.mkdirSync(runtime, { mode: 0o700 })
     const result = spawnSync("/usr/lib/qt6/bin/qmltestrunner", ["-input", dir, "-nocrashhandler"], {

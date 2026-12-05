@@ -1058,7 +1058,8 @@ Scope {
 
   // Pre-assembled frames (Model.frameComposeCommand): each frame becomes
   // one map-sized image, so playback decodes one image per frame instead of
-  // 20–25 tiles. Assembled in download order, as batches arrive, while
+  // 20–25 tiles, and the loop's coverage frame also gets its no-coverage
+  // mask. Assembled in download order, as batches arrive, while
   // nothing complete of this view is on screen; otherwise once all of a
   // loop's tiles are there.
   readonly property string yrViewKey: Model.mapViewKey(mapViewState, yrMapWidth, yrMapHeight)
@@ -1075,11 +1076,13 @@ Scope {
     if (ready === 0 || ready <= composed) return
     var key = yrRadarKey + (ready < n ? "|" + ready : "")
     var rv = Model.radarView(mapViewState)
+    var loop = { frames: yrRadar.frames, ready: ready, partial: ready < n, base: yrRadarKey,
+                 nowIndex: yrRadar.nowIndex, viewKey: yrViewKey, key: key }
     yrFramesProc.key = key
-    yrFramesProc.loop = { frames: yrRadar.frames, ready: ready, partial: ready < n, base: yrRadarKey,
-                         nowIndex: yrRadar.nowIndex, viewKey: yrViewKey, key: key }
+    yrFramesProc.loop = loop
     yrFramesProc.command = Model.frameComposeCommand(tilesDir, yrMapWidth, yrMapHeight, rv.px,
-      Model.frameComposeSpecs(yrRadarTiles, yrRadar.frames.slice(0, ready), yrViewKey))
+      Model.frameComposeSpecs(yrRadarTiles, yrRadar.frames.slice(0, ready), yrViewKey,
+                              yrRadar.frames[Model.radarCoverageIndex(loop)]))
     yrFramesProc.running = true
   }
 
@@ -1542,7 +1545,7 @@ Scope {
     id: yrFramesProc
     property var loop: null
     onFinished: (key, ok, total, made) => {
-      console.log("nordic-weather: yr radar frames assembled, " + made + "/" + total)
+      console.log("nordic-weather: yr radar images assembled, " + made + "/" + total)
       if (ok && made === total) {
         root.yrComposedKey = loop.base
         root.yrComposedCount = loop.ready

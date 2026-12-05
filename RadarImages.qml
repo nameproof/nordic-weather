@@ -3,10 +3,11 @@ import QtQuick
 import "Model.js" as Model
 
 // Texture providers only: the panel's radar shader draws these Images.
-// Three rotating slots decode frames ahead of playback. A replacement loop
-// gets its own short-lived staging set; the old set stays on screen until
-// the new one's frames are decoded. A loop that only grew (more of the
-// same frames assembled, `base` unchanged) keeps its images.
+// Three rotating slots decode rain frames ahead of playback; a fourth
+// image holds the loop's no-coverage mask. A replacement loop gets its own
+// short-lived staging set; the old set stays on screen until the new one's
+// images are decoded. A loop that only grew (more of the same frames
+// assembled, `base` unchanged) keeps its images.
 Item {
   id: root
   visible: false
@@ -26,9 +27,9 @@ Item {
     && front.playhead.frame === playhead.frame && front.playhead.tick === playhead.tick
   readonly property var current: front ? front.current : null
   readonly property var upcoming: front ? front.upcoming : null
-  // No-coverage for the whole loop: its latest observation
-  // (Model.radarCoverageIndex), once decoded.
-  readonly property var coverage: front && front.coverage.status === Image.Ready ? front.coverage : current
+  // The no-coverage mask for the whole loop, made from its latest
+  // observation (Model.radarCoverageIndex).
+  readonly property var coverage: front ? front.coverage : null
 
   signal prepared(string token, bool ready)
   // Frames' image files couldn't be loaded (cleaned from the cache, or
@@ -97,8 +98,14 @@ Item {
       readonly property var upcoming: images[slots.upcoming]
       readonly property alias coverage: coverageImage
       readonly property bool imagesReady: current.status === Image.Ready && upcoming.status === Image.Ready
+        && coverageImage.decoded
       onImagesReadyChanged: Qt.callLater(root.promote)
-      readonly property bool imagesFailed: current.status === Image.Error || upcoming.status === Image.Error
+      // Reported once the set's images have all settled, so the one report
+      // names every image that failed.
+      readonly property bool imagesSettled: images.every(function(i) { return i.status !== Image.Loading })
+        && coverageImage.status !== Image.Loading
+      readonly property bool imagesFailed: imagesSettled && (current.status === Image.Error
+        || upcoming.status === Image.Error || coverageImage.status === Image.Error)
       onImagesFailedChanged: if (imagesFailed) root.failed(failedFiles())
 
       function failedFiles() {
@@ -108,6 +115,7 @@ Item {
           const file = frame ? Model.radarFrameFile(frame, loop.viewKey) : ""
           if (images[i].status === Image.Error && file !== "" && out.indexOf(file) < 0) out.push(file)
         }
+        if (coverageImage.status === Image.Error && coverageFrame) out.push(Model.radarMaskFile(coverageFrame, loop.viewKey))
         return out
       }
       function urlFor(frame) {
@@ -127,10 +135,18 @@ Item {
       FrameImage { id: image0; slot: 0 }
       FrameImage { id: image1; slot: 1 }
       FrameImage { id: image2; slot: 2 }
+      // A loop still being assembled moves its coverage frame along as it
+      // grows; the mask before stays drawn until the next one is decoded.
+      readonly property var coverageFrame: loop.frames[Model.radarCoverageIndex(loop)] || null
       FrameImage {
         id: coverageImage
         slot: -1
-        source: imageSet.urlFor(imageSet.loop.frames[Model.radarCoverageIndex(imageSet.loop)] || null)
+        // A mask is on hand: decoded, or the one before still drawn while
+        // the next loads.
+        property bool decoded: false
+        onStatusChanged: decoded = status === Image.Ready || (decoded && status === Image.Loading)
+        source: imageSet.coverageFrame
+          ? Model.fileUrl(root.directory + "/" + Model.radarMaskFile(imageSet.coverageFrame, imageSet.loop.viewKey)) : ""
       }
     }
   }

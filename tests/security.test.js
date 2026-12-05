@@ -225,7 +225,7 @@ test("bounded PNG composition preserves larger canvases, scaled tiles and final 
     assert.equal(fs.readFileSync(marker, "utf8"), "untouched")
     assert.ok(!fs.lstatSync(path.join(tiles, "f_test.png")).isSymbolicLink())
     const info = execFileSync("magick", [path.join(tiles, "f_test.png"), "-format", "%wx%h %[pixel:p{600,700}]", "info:"], { encoding: "utf8" })
-    assert.match(info, /^659x761 .*blue|^659x761 .*\(0,0,255\)/)
+    assert.match(info, /^659x761 (blue|srgba\(0,0,255,1\))$/)
     assert.ok(!fs.readdirSync(tiles).some((name) => name.startsWith(".nw-")))
     assert.equal(execute(M.frameComposeCommand(tiles, 2000, 761, 512, [spec])).status, 1)
   } finally {

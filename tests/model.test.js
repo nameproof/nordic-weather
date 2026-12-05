@@ -1102,6 +1102,54 @@ test("radar frames: observations then nowcast, with the now marker", () => {
   assert.equal(M.mapFrameLabel(null, "sv"), "")
 })
 
+test("radar frames: a nowcast a little behind the observations is joined where it starts", () => {
+  const index = (kind, run, isoTimes) => JSON.stringify({ times: isoTimes.map((time) => ({ time,
+    tiles: { png: `https://tiles.yr.no/api/precipitation-${kind}/${run}/x/tiles/{z}/{x}/{y}.png` } })) })
+  const at = (hhmm) => `2026-12-05T${hhmm}:00Z`
+  const steps = (from, n) => Array.from({ length: n }, (_, i) =>
+    new Date(Date.parse(at(from)) + i * 300000).toISOString().replace(".000", ""))
+  const obs = index("observations", "01a24699-646e-710e-9459-e0e7f434b12d", steps("13:00", 18))  // to 14:25
+  const nowMs = Date.parse(at("14:27"))
+  const run = "01a24699-3d46-7ac1-9919-b0eeca6c8313"
+  const times = (r) => r.frames.map((f) => new Date(f.timeMs).toISOString().slice(11, 16))
+  // In step: the nowcast starts at the newest observation.
+  const inStep = M.radarFrames(obs, index("nowcast", run, steps("14:25", 24)), nowMs)
+  assert.equal(times(inStep)[inStep.nowIndex], "14:25")
+  assert.equal(times(inStep)[inStep.nowIndex + 1], "14:30")
+  // The nowcast from 14:20 while the 14:25 observation is already out:
+  // the loop ends its observations at 14:20 and the forecast follows on.
+  const behind = M.radarFrames(obs, index("nowcast", run, steps("14:20", 24)), nowMs)
+  assert.equal(times(behind)[behind.nowIndex], "14:20")
+  assert.equal(times(behind)[behind.nowIndex + 1], "14:25")
+  assert.equal(behind.frames[behind.nowIndex + 1].forecast, true)
+  assert.equal(behind.nowIndex, 16)
+  // Up to 15 min behind is still joined; further behind, the nowcast is
+  // stale and every observation stays.
+  const late = M.radarFrames(obs, index("nowcast", run, steps("14:10", 24)), nowMs)
+  assert.equal(times(late)[late.nowIndex], "14:10")
+  const stale = M.radarFrames(obs, index("nowcast", run, steps("14:05", 24)), nowMs)
+  assert.equal(times(stale)[stale.nowIndex], "14:25")
+  assert.equal(times(stale)[stale.nowIndex + 1], "14:30")
+  // A nowcast ahead of the observations takes nothing away.
+  const ahead = M.radarFrames(obs, index("nowcast", run, steps("14:30", 24)), nowMs)
+  assert.equal(times(ahead)[ahead.nowIndex], "14:25")
+  assert.equal(times(ahead)[ahead.nowIndex + 1], "14:30")
+  // No nowcast at all: every observation.
+  assert.equal(M.radarFrames(obs, "", nowMs).frames.length, 18)
+  // Joined only at an observation the nowcast starts from, and only when
+  // it runs past the newest one: otherwise every observation stays.
+  const lone = index("observations", "01a24699-646e-710e-9459-e0e7f434b12d", [at("14:25")])
+  const unjoined = M.radarFrames(lone, index("nowcast", run, steps("14:20", 24)), nowMs)
+  assert.equal(times(unjoined)[unjoined.nowIndex], "14:25")
+  const short = M.radarFrames(obs, index("nowcast", run, steps("14:20", 2)), nowMs)
+  assert.equal(short.frames.length, 18)
+  assert.equal(times(short)[short.nowIndex], "14:25")
+  // A nowcast with a gap where observations are: they stay.
+  const gappy = M.radarFrames(obs, index("nowcast", run, [at("14:15"), at("14:30"), at("14:35")]), nowMs)
+  assert.deepEqual(times(gappy).slice(-4), ["14:20", "14:25", "14:30", "14:35"])
+  assert.equal(times(gappy)[gappy.nowIndex], "14:25")
+})
+
 test("radar tile urls and cache names", () => {
   assert.equal(M.tileUrl("https://tiles.yr.no/{z}/{x}/{y}.png", 6, 34, 19), "https://tiles.yr.no/6/34/19.png")
   assert.equal(M.radarTileFile({ z: 6, x: 34, y: 19 }, { timeMs: 123, runId: "abc", forecast: true }), "r_abc_123_6_34_19.png")
@@ -1177,22 +1225,47 @@ test("radar frames are assembled with each tile in its place", { skip: !fs.exist
   const os = require("node:os")
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "met-frames-"))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
-  // Two 256 px tiles: red and blue. The view puts them at (-100, 10) and
-  // (28, 10) scaled to 128 px, on a 200×150 map.
-  execFileSync("magick", ["-size", "256x256", "xc:#ff0000", path.join(dir, "r_1_6_1_1.png")])
-  execFileSync("magick", ["-size", "256x256", "xc:#0000ff", path.join(dir, "r_1_6_2_1.png")])
+  // Two 256 px tiles as yr.no draws them: rain (red here) with outside
+  // coverage (white) on its right half, and rain (blue) over 129 columns,
+  // dry (black) after. The view puts them at (-100, 10) and (28, 10)
+  // scaled to 128 px, on a 200×150 map.
+  execFileSync("magick", ["-size", "256x256", "xc:#ff0000", "-fill", "white", "-draw", "rectangle 128,0 255,255",
+    path.join(dir, "r_1_6_1_1.png")])
+  execFileSync("magick", ["-size", "256x256", "xc:black", "-fill", "#0000ff", "-draw", "rectangle 0,0 128,255",
+    path.join(dir, "r_1_6_2_1.png")])
   const tiles = [{ z: 6, x: 1, y: 1, left: -100, top: 10, size: 128 }, { z: 6, x: 2, y: 1, left: 28, top: 10, size: 128 }]
-  const specs = M.frameComposeSpecs(tiles, [{ timeMs: 1 }, { timeMs: 2 }], "v")
-  assert.deepEqual(specs[0].split("|"), ["f_1_v.png", "r_1_6_1_1.png:-100:10", "r_1_6_2_1.png:28:10"])
+  const specs = M.frameComposeSpecs(tiles, [{ timeMs: 1 }, { timeMs: 2 }], "v", { timeMs: 1 })
+  assert.deepEqual(specs[0].split("|"), ["f_rain_1_v.png", "r_1_6_1_1.png:-100:10", "r_1_6_2_1.png:28:10"])
+  assert.deepEqual(specs[2].split("|"), ["f_mask_1_v.png", "r_1_6_1_1.png:-100:10", "r_1_6_2_1.png:28:10"])
+  assert.equal(M.frameComposeSpecs(tiles, [{ timeMs: 1 }], "v").length, 1)
   const cmd = M.frameComposeCommand(dir, 200, 150, 128, specs)
-  assert.equal(execFileSync(cmd[0], cmd.slice(1)).toString().trim(), "2 1")  // two frames, one made
-  const pixel = (x, y) => execFileSync("magick", [path.join(dir, "f_1_v.png"), "-format", `%[pixel:p{${x},${y}}]`, "info:"]).toString()
-  assert.match(pixel(10, 50), /\(255,0,0\)|red/)       // red tile, shifted left
-  assert.match(pixel(100, 50), /\(0,0,255\)|blue/)     // blue tile from x = 28
-  assert.match(pixel(100, 5), /\(0,0,0\)|black/)       // above the tiles: background
-  assert.match(pixel(190, 145), /\(0,0,0\)|black/)     // past the blue tile (28 + 128 = 156)
+  assert.equal(execFileSync(cmd[0], cmd.slice(1)).toString().trim(), "3 2")  // three images, two made
+  const rgba = (file, x, y) => execFileSync("magick", [path.join(dir, file), "-format",
+    ["r", "g", "b", "a"].map((c) => `%[fx:round(255*p{${x},${y}}.${c})]`).join(","), "info:"]).toString()
+  const rain = (x, y) => rgba("f_rain_1_v.png", x, y)
+  assert.equal(rain(10, 50).split(",")[3], "0")  // outside coverage: transparent
+  assert.equal(rain(60, 50), "0,0,255,255")      // rain, in its own colour
+  assert.match(rain(92, 50), /^0,0,255,12[78]$/) // half rain: the colour kept, half alpha
+  assert.equal(rain(120, 50).split(",")[3], "0") // dry: transparent
+  assert.equal(rain(100, 5).split(",")[3], "0")  // above the tiles: transparent
+  // The mask: outside coverage alone, one grey channel.
+  const mask = (x, y) => rgba("f_mask_1_v.png", x, y).split(",")[0]
+  assert.equal(mask(10, 50), "255")
+  assert.equal(mask(60, 50), "0")
+  assert.equal(mask(120, 50), "0")
+  assert.equal(mask(100, 5), "0")
+  assert.equal(execFileSync("magick", [path.join(dir, "f_mask_1_v.png"), "-format", "%[type]", "info:"]).toString(), "Grayscale")
   // Frame 2 has no tiles on disk: left out, never an empty frame.
-  assert.ok(!fs.existsSync(path.join(dir, "f_2_v.png")))
+  assert.ok(!fs.existsSync(path.join(dir, "f_rain_2_v.png")))
+  // Enlarged 2x, each tile pixel becomes exactly 2x2 pixels.
+  execFileSync("magick", ["-size", "256x256", "xc:black", "-fill", "#0000ff", "-draw", "point 1,0",
+    path.join(dir, "r_3_6_1_1.png")])
+  const big = M.frameComposeCommand(dir, 8, 4, 512,
+    M.frameComposeSpecs([{ z: 6, x: 1, y: 1, left: 0, top: 0, size: 512 }], [{ timeMs: 3 }], "v"))
+  assert.equal(execFileSync(big[0], big.slice(1)).toString().trim(), "1 1")
+  const cells = []
+  for (let x = 0; x < 6; x++) cells.push(rgba("f_rain_3_v.png", x, 1).split(",")[3])
+  assert.deepEqual(cells, ["0", "0", "255", "255", "0", "0"])
   assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith(".part")), [])
   assert.equal(M.mapViewKey({ z: 6, px: 181, left: 5, top: -3 }, 633, 738), "6_181_5_-3_633_738")
   assert.equal(M.mapViewKey(null, 1, 1), "")

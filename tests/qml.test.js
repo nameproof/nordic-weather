@@ -16,8 +16,13 @@ test("Qt: radar image readiness, loop replacement and coverage", {
     fs.mkdirSync(frames, { recursive: true })
     for (const file of ["RadarImages.qml", "Model.js"])
       fs.copyFileSync(path.join(__dirname, "..", file), path.join(dir, file))
-    for (let i = 0; i < 5; i++)
-      execFileSync("magick", ["-size", "16x16", `xc:rgb(${i * 40},100,200)`, path.join(frames, `f_${i}_test.png`)])
+    for (let i = 0; i < 5; i++) {
+      execFileSync("magick", ["-size", "16x16", `xc:rgba(${i * 40},100,200,0.8)`, path.join(frames, `f_rain_${i}_test.png`)])
+      execFileSync("magick", ["-size", "16x16", `xc:gray(${i * 40})`, "-type", "Grayscale", path.join(frames, `f_mask_${i}_test.png`)])
+    }
+    // A rain frame without its mask, and a frame file that isn't an image.
+    execFileSync("magick", ["-size", "16x16", "xc:rgba(0,85,255,0.8)", path.join(frames, "f_rain_7_test.png")])
+    fs.writeFileSync(path.join(frames, "f_rain_95_test.png"), "not a png")
     fs.copyFileSync(path.join(__dirname, "qml", "tst_Radar.qml"), path.join(input, "tst_Radar.qml"))
     const runtime = path.join(dir, "runtime")
     fs.mkdirSync(runtime, { mode: 0o700 })

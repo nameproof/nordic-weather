@@ -2,18 +2,23 @@ import QtQuick
 import QtTest
 
 Rectangle {
+  id: background
   color: "black"
   width: 64
   height: 64
   Image { id: a; visible: false; source: "a.png" }
   Image { id: c; visible: false; source: "c.png" }
   Image { id: tones; visible: false; source: "tones.png" }
+  Image { id: purple; visible: false; source: "purple.png" }
+  Image { id: half; visible: false; source: "half.png" }
+  Image { id: none; visible: false; source: "none.png" }
+  Image { id: mid; visible: false; source: "mid.png" }
   ShaderEffect {
     id: shader
     width: 64
     height: 64
     property var source: a
-    property var coverageMap: a
+    property var coverageMap: none
     property real strength: 1
     property real dimStrength: 0
     property real lineStrength: 0
@@ -53,7 +58,21 @@ Rectangle {
       compare(right, 0)
       shader.lineStrength = 0
       shader.lineWidth = 1
-      shader.coverageMap = a
+      shader.coverageMap = none
+    }
+
+    // A pixel half outside coverage (an edge, after scaling) gets half the
+    // darkening.
+    function test_half_outside_coverage() {
+      tryCompare(mid, "status", Image.Ready)
+      background.color = "white"
+      shader.coverageMap = mid
+      shader.dimStrength = 1
+      var img = pixels()
+      fuzzyCompare(img.red(40, 32), 128, 2)
+      shader.dimStrength = 0
+      shader.coverageMap = none
+      background.color = "black"
     }
 
     // yr.no's lightest rain (#91e4ff, left) and deepest blue (#0055ff,
@@ -62,7 +81,6 @@ Rectangle {
     function test_dark_map_tones_rain() {
       tryCompare(tones, "status", Image.Ready)
       shader.source = tones
-      shader.coverageMap = tones
       var light = pixels()
       compare(light.red(16, 32), 0x91)
       compare(light.green(16, 32), 0xe4)
@@ -75,7 +93,39 @@ Rectangle {
       verify(dark.blue(48, 32) > dark.blue(16, 32) + 100, "heavy rain above light rain")
       shader.darkMap = 0
       shader.source = a
-      shader.coverageMap = a
+    }
+
+    // yr.no's extreme rain (#7a0087) is drawn in its own colour at full
+    // strength, on light and dark maps alike: nothing of the grey map
+    // behind shows through.
+    function test_purple_full_strength() {
+      tryCompare(purple, "status", Image.Ready)
+      background.color = "#808080"
+      shader.source = purple
+      var light = pixels()
+      fuzzyCompare(light.red(32, 32), 0x7a, 1)
+      fuzzyCompare(light.blue(32, 32), 0x87, 1)
+      shader.darkMap = 1
+      var dark = pixels()
+      fuzzyCompare(dark.red(32, 32), 0x7a, 1)
+      fuzzyCompare(dark.blue(32, 32), 0x87, 1)
+      shader.darkMap = 0
+      shader.source = a
+      background.color = "black"
+    }
+
+    // A pixel half covered by rain (an edge, after scaling) is the rain's
+    // colour over half of it and the map over the rest.
+    function test_half_rain_keeps_its_colour() {
+      tryCompare(half, "status", Image.Ready)
+      background.color = "#808080"
+      shader.source = half
+      var img = pixels()
+      fuzzyCompare(img.red(32, 32), 64, 2)
+      fuzzyCompare(img.green(32, 32), 107, 2)
+      fuzzyCompare(img.blue(32, 32), 192, 2)
+      shader.source = a
+      background.color = "black"
     }
   }
 }

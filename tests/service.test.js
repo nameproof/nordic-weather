@@ -30,6 +30,8 @@ test("Quickshell: service publishes, pauses, replaces loops, loads progressively
       }
       execFileSync("magick", ["-size", "256x192", "-depth", "8", "rgb:-",
         path.join(tiles, M.radarFrameFile({ timeMs: k * 300000 }, key))], { input: pixels })
+      execFileSync("magick", ["-size", "256x192", "xc:black", "-type", "Grayscale",
+        path.join(tiles, M.radarMaskFile({ timeMs: k * 300000 }, key))])
     }
     const tile = path.join(dir, "tile.png")
     execFileSync("magick", ["-size", "256x256", "xc:blue", tile])
