@@ -2368,34 +2368,38 @@ Panel {
             x: Math.round(mx)
             y: Math.round(my)
 
-            Rectangle {
-              x: -width / 2
-              y: -height / 2
-              width: 16
-              height: 16
-              radius: 8
-              color: "transparent"
-              border.width: 3
-              border.color: Commons.Color.accent
+            // The header's pin, its tip on the place, with the name's
+            // capitals centred on the pin's full height.
+            TextMetrics {
+              id: pinInk
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.subtitle
+              text: "\uf041"  // nf-fa-map_marker
             }
-            Rectangle {
-              x: -2
-              y: -2
-              width: 4
-              height: 4
-              radius: 2
-              color: Commons.Color.accent
+            TextMetrics {
+              id: capInk
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              text: "H"
             }
             Text {
-              x: 14
-              y: -height / 2
+              x: -Math.round(pinInk.tightBoundingRect.x + pinInk.tightBoundingRect.width / 2)
+              y: -Math.round(baselineOffset + pinInk.tightBoundingRect.y + pinInk.tightBoundingRect.height)
+              text: pinInk.text
+              color: Commons.Color.accent
+              style: Text.Outline
+              styleColor: root.mapLand
+              font: pinInk.font
+            }
+            Text {
+              x: Math.round(pinInk.tightBoundingRect.width / 2) + Style.space(4)
+              y: -Math.round(pinInk.tightBoundingRect.height / 2 + baselineOffset + capInk.tightBoundingRect.y / 2)
               textFormat: Text.PlainText
               text: root.location.name
               color: root.fg
               style: Text.Outline
               styleColor: root.mapLand
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.body
+              font: capInk.font
             }
           }
 
