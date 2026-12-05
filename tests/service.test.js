@@ -186,31 +186,43 @@ test("Quickshell: quick successive saves end with the newest text", {
   }
 })
 
-test("Quickshell: the language follows Omarchy's language file, else the locale", {
-  skip: !fs.existsSync("/usr/bin/qs") || !fs.existsSync("/usr/share/omarchy/shell/Commons")
-    ? "Quickshell and Omarchy required" : false
-}, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nordic-language-service-"))
-  try {
-    for (const file of ["Service.qml", "Model.js"])
-      fs.copyFileSync(path.join(__dirname, "..", file), path.join(dir, file))
-    fs.copyFileSync(path.join(__dirname, "qml", "language.qml"), path.join(dir, "shell.qml"))
-    fs.symlinkSync("/usr/share/omarchy/shell/Commons", path.join(dir, "Commons"))
-    const language = path.join(dir, "language")
-    fs.writeFileSync(language, "sv\n")
-    const runtime = path.join(dir, "runtime")
-    fs.mkdirSync(runtime, { mode: 0o700 })
-    const result = spawnSync("qs", ["-p", path.join(dir, "shell.qml"), "--no-color"], {
-      encoding: "utf8", timeout: 15000,
-      env: { ...process.env, HOME: path.join(dir, "home"), OMARCHY_LANGUAGE_FILE: language, LC_ALL: "fi_FI.UTF-8", LANG: "fi_FI.UTF-8",
-        QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software", XDG_RUNTIME_DIR: runtime,
-        XDG_CACHE_HOME: path.join(dir, "cache"), QML_DISABLE_DISK_CACHE: "1" }
-    })
-    const output = (result.stdout || "") + (result.stderr || "")
-    assert.equal(result.status, 0, (result.error || "") + output)
-    assert.match(output, /LANGUAGE_PASS/, output)
-    assert.doesNotMatch(output, /LANGUAGE_FAIL|ReferenceError|TypeError|Binding loop/)
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})
+// Omarchy 4.6 reads the language file through a WatchedFile (a `text`
+// property); earlier versions through a FileView (text()). Both run.
+for (const shape of ["WatchedFile", "FileView"]) {
+  test(`Quickshell: the language follows Omarchy's language file, else the locale (${shape})`, {
+    skip: !fs.existsSync("/usr/bin/qs") || !fs.existsSync("/usr/share/omarchy/shell/Commons")
+      ? "Quickshell and Omarchy required" : false
+  }, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nordic-language-service-"))
+    try {
+      for (const file of ["Service.qml", "Model.js"])
+        fs.copyFileSync(path.join(__dirname, "..", file), path.join(dir, file))
+      fs.copyFileSync(path.join(__dirname, "qml", "language.qml"), path.join(dir, "shell.qml"))
+      const commons = "/usr/share/omarchy/shell/Commons"
+      if (shape === "WatchedFile") {
+        fs.symlinkSync(commons, path.join(dir, "Commons"))
+      } else {
+        // The installed Commons with I18n swapped for the FileView one.
+        fs.mkdirSync(path.join(dir, "Commons"))
+        for (const file of fs.readdirSync(commons))
+          if (file !== "I18n.qml") fs.symlinkSync(path.join(commons, file), path.join(dir, "Commons", file))
+        fs.copyFileSync(path.join(__dirname, "qml", "I18nFileView.qml"), path.join(dir, "Commons", "I18n.qml"))
+      }
+      const runtime = path.join(dir, "runtime")
+      fs.mkdirSync(runtime, { mode: 0o700 })
+      const result = spawnSync("qs", ["-p", path.join(dir, "shell.qml"), "--no-color"], {
+        encoding: "utf8", timeout: 15000,
+        env: { ...process.env, HOME: path.join(dir, "home"), OMARCHY_LANGUAGE_FILE: path.join(dir, "language"),
+          LC_ALL: "sv_SE.UTF-8", LANG: "sv_SE.UTF-8",
+          QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software", XDG_RUNTIME_DIR: runtime,
+          XDG_CACHE_HOME: path.join(dir, "cache"), QML_DISABLE_DISK_CACHE: "1" }
+      })
+      const output = (result.stdout || "") + (result.stderr || "")
+      assert.equal(result.status, 0, (result.error || "") + output)
+      assert.match(output, /LANGUAGE_PASS/, output)
+      assert.doesNotMatch(output, /LANGUAGE_FAIL|ReferenceError|TypeError|Binding loop/)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}

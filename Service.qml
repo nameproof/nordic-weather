@@ -33,7 +33,13 @@ Scope {
   // Omarchy's I18n reads and watches the file, so a switch shows at once),
   // else the system locale's (Model.chooseLang). The raw file text, not
   // I18n.language, which is "en" when none is chosen.
-  readonly property string lang: Model.chooseLang(I18n.languageFile.text(), Qt.locale().name)
+  readonly property string lang: Model.chooseLang(fileText(I18n.languageFile), Qt.locale().name)
+
+  // A watched file's text: a `text` property on a WatchedFile (Omarchy 4.6
+  // and later), FileView's text() before that.
+  function fileText(file) {
+    return typeof file.text === "function" ? file.text() : file.text
+  }
   readonly property var t: Model.strings(lang)
   onLangChanged: rebuild()
 
