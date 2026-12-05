@@ -103,9 +103,9 @@ Item {
 
       function failedFiles() {
         var out = []
-        for (var i = 0; i < images.length; i++) {
-          var frame = slots.frames[images[i].slot]
-          var file = frame ? Model.radarFrameFile(frame, loop.viewKey) : ""
+        for (let i = 0; i < images.length; i++) {
+          const frame = slots.frames[images[i].slot]
+          const file = frame ? Model.radarFrameFile(frame, loop.viewKey) : ""
           if (images[i].status === Image.Error && file !== "" && out.indexOf(file) < 0) out.push(file)
         }
         return out

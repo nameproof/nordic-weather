@@ -221,7 +221,7 @@ Panel {
   // current place.
   function firstDropdownIndex() {
     if (!showingFavorites) return 0
-    for (var i = 0; i < dropdownRows.length; i++) if (!dropdownRows[i].current) return i
+    for (let i = 0; i < dropdownRows.length; i++) if (!dropdownRows[i].current) return i
     return 0
   }
 
@@ -680,12 +680,13 @@ Panel {
         Repeater {
           model: skyClip.corner > 0 ? (root.radarOpen ? [false] : [false, true]) : []
           Shape {
+            id: cornerShape
             required property bool modelData
             x: modelData ? skyClip.width - skyClip.corner : 0
             width: skyClip.corner
             height: skyClip.corner
             preferredRendererType: Shape.CurveRenderer
-            transform: Scale { origin.x: skyClip.corner / 2; xScale: modelData ? -1 : 1 }
+            transform: Scale { origin.x: skyClip.corner / 2; xScale: cornerShape.modelData ? -1 : 1 }
             ShapePath {
               fillColor: root.mapLand
               strokeColor: "transparent"
@@ -859,7 +860,7 @@ Panel {
                           var edits = 0
                           var excess = length - Model.MAX_SEARCH_LENGTH
                           if (excess > 0) {
-                            var end = Math.max(excess, cursorPosition)
+                            const end = Math.max(excess, cursorPosition)
                             remove(end - excess, end)
                             edits++
                           }
@@ -984,7 +985,7 @@ Panel {
                             if (root.suggestionIndex < root.dropdownRows.length - 1) root.suggestionIndex++
                             event.accepted = true
                           } else if (event.key === Qt.Key_Delete && root.showingFavorites) {
-                            var row = root.dropdownRows[root.suggestionIndex]
+                            const row = root.dropdownRows[root.suggestionIndex]
                             if (row && root.service) root.service.removeFavorite(row.placeKey)
                             root.suggestionIndex = Math.max(0, Math.min(root.suggestionIndex, root.dropdownRows.length - 2))
                             event.accepted = true
@@ -1124,8 +1125,8 @@ Panel {
                   readonly property var sizes: [Style.font.subtitle, Style.font.body]
                   // The largest size whose two lines hold the whole text.
                   readonly property int fitSize: {
-                    for (var i = 0; i < conditionProbes.count; i++) {
-                      var probe = conditionProbes.itemAt(i)
+                    for (let i = 0; i < conditionProbes.count; i++) {
+                      const probe = conditionProbes.itemAt(i) as Text
                       if (probe && !probe.truncated) return sizes[i]
                     }
                     return sizes[sizes.length - 1]
@@ -1184,7 +1185,7 @@ Panel {
               readonly property real available: hero.width - root.skyGlyphRoom - (heroMain.x + heroMain.width) - Style.space(16)
               readonly property real columnsWidth: {
                 var sum = 0
-                for (var i = 0; i < children.length; i++) sum += children[i].implicitWidth
+                for (let i = 0; i < children.length; i++) sum += children[i].implicitWidth
                 return sum
               }
               spacing: Math.max(Style.space(10), Math.min(Style.space(14), Math.floor((available - columnsWidth) / 2)))
@@ -2253,7 +2254,7 @@ Panel {
 
             function traceLine(ctx, p, pts) {
               ctx.moveTo(p.x + pts[0][0], p.y + pts[0][1])
-              for (var i = 1; i < pts.length; i++) ctx.lineTo(p.x + pts[i][0], p.y + pts[i][1])
+              for (let i = 1; i < pts.length; i++) ctx.lineTo(p.x + pts[i][0], p.y + pts[i][1])
             }
             function strokeBolt(ctx, p, color, width, alpha) {
               ctx.globalAlpha = alpha
@@ -2261,7 +2262,7 @@ Panel {
               ctx.lineWidth = width
               ctx.beginPath()
               traceLine(ctx, p, p.shape.main)
-              for (var b = 0; b < p.shape.branches.length; b++) traceLine(ctx, p, p.shape.branches[b])
+              for (let b = 0; b < p.shape.branches.length; b++) traceLine(ctx, p, p.shape.branches[b])
               ctx.stroke()
             }
             // A dark edge first, so the bolt stands out on blue rain.
@@ -2283,8 +2284,8 @@ Panel {
                 ctx.lineCap = "round"
                 ctx.fillStyle = String(lightning.glow)
                 var points = lightning.points
-                for (var i = 0; i < points.length; i++) {
-                  var age = moment - points[i].ms
+                for (let i = 0; i < points.length; i++) {
+                  const age = moment - points[i].ms
                   if (age < 0 || age >= Model.LIGHTNING_TRAIL_MS) continue
                   ctx.globalAlpha = 0.6 * (1 - age / Model.LIGHTNING_TRAIL_MS)
                   ctx.beginPath()
@@ -2292,7 +2293,7 @@ Panel {
                   ctx.fill()
                 }
                 var after = lightning.bolts.after
-                for (var j = 0; j < after.length; j++) lightning.drawBolt(ctx, after[j], 0.35, 0)
+                for (let j = 0; j < after.length; j++) lightning.drawBolt(ctx, after[j], 0.35, 0)
                 ctx.globalAlpha = 1
               }
             }
@@ -2306,7 +2307,7 @@ Panel {
                 if (!fresh.length) return
                 ctx.lineJoin = "round"
                 ctx.lineCap = "round"
-                for (var i = 0; i < fresh.length; i++) lightning.drawBolt(ctx, fresh[i], 1, 1 - lightning.flash)
+                for (let i = 0; i < fresh.length; i++) lightning.drawBolt(ctx, fresh[i], 1, 1 - lightning.flash)
                 ctx.globalAlpha = 1
               }
             }

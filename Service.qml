@@ -70,12 +70,12 @@ Scope {
   // What the panels show, by panel: { open, radarOpen, width, height }.
   property var viewers: ({})
   readonly property bool anyOpen: {
-    for (var k in viewers) if (viewers[k].open) return true
+    for (const k in viewers) if (viewers[k].open) return true
     return false
   }
   // The panel showing the radar (at most one popout is open at a time).
   readonly property var radarViewer: {
-    for (var k in viewers) if (viewers[k].open && viewers[k].radarOpen) return viewers[k]
+    for (const k in viewers) if (viewers[k].open && viewers[k].radarOpen) return viewers[k]
     return null
   }
 
@@ -269,7 +269,7 @@ Scope {
       startFetch(sunProc, "sun", urls.sun, isDue("sun", urls.sun, now))
       startFetch(moonProc, "moon", urls.moon, isDue("moon", urls.moon, now))
       // A cached 422 (outside radar coverage) has an empty body; forcing won't change that.
-      var nowcastCovered = !cache.nowcast || cache.nowcast.key !== urls.nowcast || cache.nowcast.body !== ""
+      const nowcastCovered = !cache.nowcast || cache.nowcast.key !== urls.nowcast || cache.nowcast.body !== ""
       startFetch(nowcastProc, "nowcast", urls.nowcast, (force && nowcastCovered) || isDue("nowcast", urls.nowcast, now, openSoon === true))
     }
     if (yrRadarActive && now >= backoffUntil.yr) {
@@ -316,7 +316,7 @@ Scope {
     if (response.status === 203)
       console.warn("nordic-weather: " + kind + " API version is deprecated: " + url)
     if (response.status === 200 || response.status === 203 || response.status === 304) {
-      var parsedBody = null
+      let parsedBody = null
       if (response.status !== 304) {
         if (kind === "forecast" || kind === "nowcast") parsedBody = Model.parseTimeseries(response.body)
         else if (kind === "sun") parsedBody = Model.parseSun(response.body, now)
@@ -325,12 +325,12 @@ Scope {
         else if (kind === "lightning") parsedBody = Model.parseLightning(response.body, now)
       }
       // Checked before anything is stored: what is cached stays usable.
-      var unreadable = response.status !== 304 && (parsedBody === null
+      const unreadable = response.status !== 304 && (parsedBody === null
         || ((kind === "yrObs" || kind === "yrNow") && !parsedBody.length)
         || ((kind === "forecast" || kind === "nowcast") && !Model.usableTimeseries(kind, parsedBody, now)))
-      var fallbackTtl = kind === "yrObs" || kind === "yrNow" || kind === "lightning" ? 60000
+      const fallbackTtl = kind === "yrObs" || kind === "yrNow" || kind === "lightning" ? 60000
         : kind === "nowcast" ? 5 * 60000 : kind === "forecast" ? 30 * 60000 : 24 * 3600000
-      var entry = unreadable ? null : Model.cacheEntryFromResponse(entryFor(kind), url, response, now, fallbackTtl)
+      const entry = unreadable ? null : Model.cacheEntryFromResponse(entryFor(kind), url, response, now, fallbackTtl)
       if (unreadable) {
         recordFailure(kind, url, "unreadable response")
       } else if (!entry) {
@@ -340,7 +340,7 @@ Scope {
           entry.strikes = response.status === 304 ? lightningStrikes : parsedBody
           lightningEntry = entry
         } else setCacheEntry(kind, entry)
-        var cleared = Object.assign({}, failures)
+        const cleared = Object.assign({}, failures)
         delete cleared[kind]
         failures = cleared
         if (kind === "forecast") lastError = ""
@@ -349,9 +349,9 @@ Scope {
       // Outside the Nordic radar area: remember that for a day.
       setCacheEntry(kind, { key: url, body: "", lastModified: "", expiresMs: now + 24 * 3600000, fetchedMs: now })
     } else if (response.status === 429) {
-      var service = Model.requestService(kind)
+      const service = Model.requestService(kind)
       console.warn("nordic-weather: throttled by " + service + " (429), pausing its requests for 10 min")
-      var next = Object.assign({}, backoffUntil)
+      const next = Object.assign({}, backoffUntil)
       next[service] = now + 10 * 60000
       backoffUntil = next
       recordFailure(kind, url, "HTTP 429")
@@ -365,7 +365,7 @@ Scope {
     // earlier, the radar would briefly count as usable with the old index
     // and start loading from it.
     if ((kind === "yrObs" || kind === "yrNow") && yrAwaiting[kind]) {
-      var awaiting = Object.assign({}, yrAwaiting)
+      const awaiting = Object.assign({}, yrAwaiting)
       awaiting[kind] = false
       yrClockMs = now
       yrAwaiting = awaiting
@@ -433,7 +433,7 @@ Scope {
     if (!countryOutlines || !Model.hasCoordinates(location)) return []
     var key = Model.roundCoord(location.latitude) + "," + Model.roundCoord(location.longitude)
     if (warnRouteMemo.key !== key) {
-      var countries = Model.warningCountries(countryOutlines, Number(location.latitude), Number(location.longitude))
+      const countries = Model.warningCountries(countryOutlines, Number(location.latitude), Number(location.longitude))
       warnRouteMemo = { key: key, providers: countries.map(function(c) { return Model.WARNING_PROVIDERS[c] }) }
     }
     return warnRouteMemo.providers
@@ -448,8 +448,8 @@ Scope {
     if (!Model.hasCoordinates(location)) return null
     var providers = warningProviders()
     var sources = {}
-    for (var i = 0; i < providers.length; i++) {
-      var stored = warnStore[providers[i]]
+    for (let i = 0; i < providers.length; i++) {
+      const stored = warnStore[providers[i]]
       if (stored && (providers[i] !== "met" || stored.key === metWarningsUrl())) sources[providers[i]] = stored
     }
     return { sources: sources, providers: providers, latitude: location.latitude, longitude: location.longitude }
@@ -476,7 +476,7 @@ Scope {
     if (providers.indexOf("smhi") >= 0 && now >= backoffUntil.smhi)
       startWarnFetch(warnSmhiProc, "warnSmhi", Model.SMHI_WARNINGS_URL, warnDue("warnSmhi", Model.SMHI_WARNINGS_URL, now, force))
     if (providers.indexOf("met") >= 0 && now >= backoffUntil.met) {
-      var metUrl = metWarningsUrl()
+      const metUrl = metWarningsUrl()
       startWarnFetch(warnMetProc, "warnMet", metUrl, warnDue("warnMet", metUrl, now, force))
     }
     if (providers.indexOf("fmi") >= 0 && now >= backoffUntil.fmi && !fmiPending && !warnFmiAtomProc.running)
@@ -552,8 +552,8 @@ Scope {
     var provider = warnProvider(kind)
     console.log("nordic-weather: " + kind + " HTTP " + (response.status || "failed"))
     if (response.status === 304 && kind !== "warnFmiAtom") {
-      var stored = warnStore[provider]
-      var v = warnValidators(response)
+      const stored = warnStore[provider]
+      const v = warnValidators(response)
       if (!stored || stored.key !== url) {
         recordFailure(kind, url, "304 without a stored response")
       } else {
@@ -570,9 +570,9 @@ Scope {
       fmiPending = null
       if (response.status === 429) backoffUntil = Object.assign({}, backoffUntil, { fmi: now + 10 * 60000 })
     } else if (response.status === 429) {
-      var service = Model.requestService(kind)
+      const service = Model.requestService(kind)
       console.warn("nordic-weather: throttled by " + service + " (429), pausing its requests for 10 min")
-      var nextBackoff = Object.assign({}, backoffUntil)
+      const nextBackoff = Object.assign({}, backoffUntil)
       nextBackoff[service] = now + 10 * 60000
       backoffUntil = nextBackoff
       recordFailure(kind, url, "HTTP 429")
@@ -588,13 +588,13 @@ Scope {
   function handleWarningBody(kind, url, now, response) {
     var v = warnValidators(response)
     if (kind === "warnSmhi" || kind === "warnMet") {
-      var parsed = kind === "warnSmhi" ? Model.parseSmhiWarnings(response.body)
+      const parsed = kind === "warnSmhi" ? Model.parseSmhiWarnings(response.body)
         : Model.parseMetAlerts(response.body, url.indexOf("lang=no") >= 0 ? "nb" : "en")
       if (!parsed) return recordFailure(kind, url, "unreadable response")
       setWarnSource(warnProvider(kind), { key: url, etag: v.etag, lastModified: v.lastModified, warnings: parsed.warnings })
       markWarnChecked(kind, url, now, response)
     } else if (kind === "warnFmiRss") {
-      var rss = Model.parseFmiRss(response.body)
+      const rss = Model.parseFmiRss(response.body)
       if (!rss) return recordFailure(kind, url, "unreadable response")
       if (!rss.needsAtom) {
         setWarnSource("fmi", { key: url, etag: v.etag, lastModified: v.lastModified, ids: rss.ids, warnings: [] })
@@ -609,10 +609,10 @@ Scope {
         startWarnFetch(warnFmiAtomProc, "warnFmiAtom", Model.FMI_ATOM_URL, true)
       }
     } else if (kind === "warnFmiAtom") {
-      var pending = fmiPending
+      const pending = fmiPending
       fmiPending = null
       if (!pending) return
-      var atom = Model.parseFmiAtom(response.body)
+      const atom = Model.parseFmiAtom(response.body)
       if (!atom) {
         forgetWarnCheck("warnFmiRss")
         return recordFailure("warnFmiRss", pending.key, "unreadable Atom feed")
@@ -620,7 +620,7 @@ Scope {
       // The two feeds are published seconds apart: when the Atom feed isn't
       // the publication the RSS listed yet, keep its warnings but not the
       // RSS validators, and look again shortly.
-      var inStep = Model.sameFmiIds(pending.ids, atom.ids)
+      const inStep = Model.sameFmiIds(pending.ids, atom.ids)
       setWarnSource("fmi", { key: pending.key, etag: inStep ? pending.etag : "", lastModified: inStep ? pending.lastModified : "",
                              ids: atom.ids, warnings: atom.warnings })
       if (inStep) markWarnChecked("warnFmiRss", pending.key, now, pending.response)
@@ -693,8 +693,8 @@ Scope {
     if (!suggestion) return
     savingLocation = true
     if (typeof suggestion.elevation === "number") {
-      var next = Object.assign({}, cache)
-      var elevations = Object.assign({}, next.elevations || {})
+      const next = Object.assign({}, cache)
+      const elevations = Object.assign({}, next.elevations || {})
       elevations[Model.roundCoord(suggestion.latitude) + "," + Model.roundCoord(suggestion.longitude)] = suggestion.elevation
       next.elevations = elevations
       cache = next
@@ -1004,7 +1004,7 @@ Scope {
     var grown = yrShownValid && loopBase(yrShown) === loopBase(loop)
     var frame = 0
     if (yrShownValid) {
-      var at = Math.min(nextFrame === undefined ? yrFrame : nextFrame, yrShown.frames.length - 1)
+      const at = Math.min(nextFrame === undefined ? yrFrame : nextFrame, yrShown.frames.length - 1)
       frame = grown ? at : Model.radarFrameAt(loop.frames, yrShown.frames[at].timeMs)
       frame = Math.min(frame, loopReady(loop) - 1)
     }
@@ -1045,8 +1045,8 @@ Scope {
     if (!yrRadarActive || yrRadarKey === "" || !yrRadar.frames.length || yrRadarProc.running || yrRetry.running
         || Date.now() < backoffUntil.yr) return
     if (yrRadarReadyCount < yrRadar.frames.length) {
-      var from = yrRadarReadyCount
-      var to = Math.min(yrRadar.frames.length, from + yrBatchFrames)
+      const from = yrRadarReadyCount
+      const to = Math.min(yrRadar.frames.length, from + yrBatchFrames)
       yrRadarProc.key = yrRadarKey
       yrRadarProc.upTo = to
       yrRadarProc.command = Model.tileDownloadCommand(tilesDir, Model.radarDownloads(yrRadarTiles, yrRadar.frames.slice(from, to)), userAgent)
