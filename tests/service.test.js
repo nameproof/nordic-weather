@@ -105,7 +105,7 @@ test("Quickshell: IP lookup only when weather.json is missing or names no place"
     || !fs.existsSync("/usr/share/omarchy/bin/omarchy-weather-location") || !fs.existsSync("/usr/bin/jq")
     ? "Quickshell, Omarchy and jq required" : false
 }, (t) => {
-  for (const [mode, initial] of [["", '{"name":"Fixed","latitude":58,"longitude":12}\n'], ["cold", '{"name":"Cut']]) {
+  for (const [mode, initial] of [["", '{"name":"Fixed","latitude":58,"longitude":12}\n'], ["cold", '{"name":"Cut'], ["nofolder", null]]) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nordic-location-service-"))
     try {
       for (const file of ["Service.qml", "Model.js"])
@@ -113,8 +113,12 @@ test("Quickshell: IP lookup only when weather.json is missing or names no place"
       fs.copyFileSync(path.join(__dirname, "qml", "location.qml"), path.join(dir, "shell.qml"))
       fs.symlinkSync("/usr/share/omarchy/shell/Commons", path.join(dir, "Commons"))
       const settings = path.join(dir, "home", ".local", "state", "omarchy", "settings")
-      fs.mkdirSync(settings, { recursive: true })
-      fs.writeFileSync(path.join(settings, "weather.json"), initial)
+      if (initial === null) {
+        fs.mkdirSync(path.join(dir, "home"))
+      } else {
+        fs.mkdirSync(settings, { recursive: true })
+        fs.writeFileSync(path.join(settings, "weather.json"), initial)
+      }
       // Stand-in curl: logs the request, then answers a new place.
       const bin = path.join(dir, "bin"), log = path.join(dir, "geo.log")
       fs.mkdirSync(bin)
@@ -125,9 +129,10 @@ echo "$*" >> "$GEO_LOG"
 sleep 0.4
 printf '{"name":"Stubby%d","latitude":59,"longitude":18}' "$n"
 `, { mode: 0o755 })
-      // Stand-in stat: the real answer, 0.6 s late.
+      // Stand-in stat: logs that it was asked, then the real answer 0.6 s late.
       fs.writeFileSync(path.join(bin, "stat"), `#!/bin/bash
 out=$(/usr/bin/stat "$@" 2>&1 >/dev/null); rc=$?
+echo "$rc" >> "$STAT_LOG"
 sleep 0.6
 [ -n "$out" ] && printf '%s\\n' "$out" >&2
 exit $rc
@@ -137,8 +142,9 @@ exit $rc
       const result = spawnSync("qs", ["-p", path.join(dir, "shell.qml"), "--no-color"], {
         encoding: "utf8", timeout: 30000,
         env: { ...process.env, HOME: path.join(dir, "home"), PATH: `${bin}:/usr/share/omarchy/bin:${process.env.PATH}`,
-          GEO_LOG: log, LOCATION_TEST_MODE: mode, QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software",
-          XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: path.join(dir, "cache"), QML_DISABLE_DISK_CACHE: "1" }
+          GEO_LOG: log, STAT_LOG: path.join(dir, "stat.log"), LOCATION_TEST_MODE: mode, QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software",
+          XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: path.join(dir, "cache"), QML_DISABLE_DISK_CACHE: "1",
+          QT_LOGGING_RULES: "quickshell.io.fileview.debug=true" }
       })
       const output = (result.stdout || "") + (result.stderr || "")
       if (/LOCATION_SERVICE_OFFLINE/.test(output)) {
@@ -147,6 +153,9 @@ exit $rc
       }
       assert.equal(result.status, 0, (result.error || "") + output)
       assert.match(output, /LOCATION_SERVICE_PASS/, output)
+      // weather.json is watched, never read whole by a FileView.
+      assert.match(output, /Creating watcher for [^\n]*weather\.json/, "FileView debug log not captured")
+      assert.doesNotMatch(output, /Starting async load for [^\n]*weather\.json|Reader started for [^\n]*weather\.json/)
       assert.doesNotMatch(output, /LOCATION_SERVICE_FAIL|ReferenceError|TypeError|Binding loop/)
     } finally {
       // A failed run may leave the settings folder unsearchable.
@@ -166,20 +175,31 @@ test("Quickshell: quick successive saves end with the newest text", {
       fs.copyFileSync(path.join(__dirname, "..", file), path.join(dir, file))
     fs.copyFileSync(path.join(__dirname, "qml", "saves.qml"), path.join(dir, "shell.qml"))
     fs.symlinkSync("/usr/share/omarchy/shell/Commons", path.join(dir, "Commons"))
+    // A cache one byte past its cap, valid JSON with a preference in it.
+    const cacheDir = path.join(dir, "cache", "io.github.nameproof.nordic-weather")
+    fs.mkdirSync(cacheDir, { recursive: true })
+    const head = '{"prefs":{"mapStep":1},"pad":"', tail = '"}'
+    fs.writeFileSync(path.join(cacheDir, "cache.json"),
+      head + "x".repeat(M.CACHE_FILE_MAX_BYTES + 1 - head.length - tail.length) + tail)
+    // Saves (written through cat) take 0.3 s, so a read can end during one.
+    const bin = path.join(dir, "bin")
+    fs.mkdirSync(bin)
+    fs.writeFileSync(path.join(bin, "cat"), "#!/bin/bash\nsleep 0.3\nexec /usr/bin/cat \"$@\"\n", { mode: 0o755 })
     const runtime = path.join(dir, "runtime")
     fs.mkdirSync(runtime, { mode: 0o700 })
     const result = spawnSync("qs", ["-p", path.join(dir, "shell.qml"), "--no-color"], {
       encoding: "utf8", timeout: 15000,
-      env: { ...process.env, HOME: path.join(dir, "home"), QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software",
+      env: { ...process.env, HOME: path.join(dir, "home"), PATH: `${bin}:${process.env.PATH}`, QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software",
         XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: path.join(dir, "cache"), QML_DISABLE_DISK_CACHE: "1",
         QT_LOGGING_RULES: "quickshell.io.fileview.debug=true" }
     })
     const output = (result.stdout || "") + (result.stderr || "")
     assert.equal(result.status, 0, (result.error || "") + output)
     assert.match(output, /SAVES_PASS/, output)
-    // Quickshell logs this when a save waits on the GUI thread for another.
-    assert.match(output, /Starting async save/, "FileView debug log not captured")
-    assert.doesNotMatch(output, /Blocking on write/)
+    // No FileView reads or writes the plugin's files whole (the harness's
+    // own checks read synchronously, which logs no async load).
+    assert.match(output, /Creating watcher for/, "FileView debug log not captured")
+    assert.doesNotMatch(output, /Starting async (load|save) for [^\n]*(cache|warnings|favorites|weather)\.json/)
     assert.doesNotMatch(output, /SAVES_FAIL|ReferenceError|TypeError|Binding loop/)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })

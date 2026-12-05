@@ -4,7 +4,7 @@ const assert = require("node:assert/strict")
 const fs = require("node:fs")
 const path = require("node:path")
 const os = require("node:os")
-const { execFileSync } = require("node:child_process")
+const { execFileSync, spawnSync } = require("node:child_process")
 const M = require("./load-model.js")
 const { withHttpsServer, runCommand } = require("./network.js")
 
@@ -364,6 +364,136 @@ test("chance of precipitation in quarters", () => {
   assert.equal(M.chanceQuarters(66), 3)
   assert.equal(M.chanceQuarters(89), 4)
   assert.equal(M.chanceQuarters(100), 4)
+})
+
+// Runs a bounded read: { code, bytes, ms }.
+function boundedRead(file, max) {
+  const argv = M.boundedReadCommand(file, max)
+  const t0 = Date.now()
+  const r = spawnSync(argv[0], argv.slice(1))
+  return { code: r.status, bytes: r.stdout.length, out: r.stdout.toString(), ms: Date.now() - t0 }
+}
+
+test("bounded reads: at most one byte past the cap, from one plain file, missing told apart", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "nordic-bounded-"))
+  try {
+    const dir = path.join(home, "settings"), file = path.join(dir, "weather.json")
+    fs.mkdirSync(dir)
+    // Missing (it, a folder above, or a link's target): exit 2.
+    assert.equal(boundedRead(file, 16).code, 2)
+    assert.equal(boundedRead(path.join(home, "gone", "weather.json"), 16).code, 2)
+    const link = path.join(dir, "link.json")
+    fs.symlinkSync(file, link)
+    assert.equal(boundedRead(link, 16).code, 2)
+    // Up to the cap the whole file; one byte more shows it is larger.
+    fs.writeFileSync(file, "x".repeat(16))
+    assert.deepEqual([boundedRead(file, 16).code, boundedRead(file, 16).bytes], [0, 16])
+    assert.equal(boundedRead(link, 16).out, "x".repeat(16))  // links are followed
+    fs.writeFileSync(file, "x".repeat(100000))
+    assert.deepEqual([boundedRead(file, 16).code, boundedRead(file, 16).bytes], [0, 17])
+    // Not a plain file: exit 3, nothing read.
+    assert.deepEqual([boundedRead(dir, 16).code, boundedRead(dir, 16).bytes], [3, 0])
+    assert.equal(boundedRead("/dev/zero", 16).code, 3)
+    // Out of POSIX mode, and missing only by the message's end, never by a
+    // path that holds its words.
+    fs.rmSync(file)
+    const posix = spawnSync(M.boundedReadCommand(file, 16)[0], M.boundedReadCommand(file, 16).slice(1),
+      { env: { ...process.env, POSIXLY_CORRECT: "1" } })
+    assert.equal(posix.status, 2)
+    assert.equal(boundedRead("/dev/null/No such file or directory/weather.json", 16).code, 3)
+    fs.writeFileSync(file, "x".repeat(16))
+    // A FIFO with no writer would block the open: timed out.
+    const fifo = path.join(dir, "fifo")
+    execFileSync("mkfifo", [fifo])
+    const stalled = boundedRead(fifo, 16)
+    assert.equal(stalled.code, 124)
+    assert.ok(stalled.ms < 7000, stalled.ms + " ms")
+    if (process.getuid() !== 0) {
+      // Unreadable, or behind a folder that can't be searched: there, not
+      // missing (exit 3).
+      fs.chmodSync(file, 0o000)
+      assert.equal(boundedRead(file, 16).code, 3)
+      fs.chmodSync(file, 0o644)
+      fs.chmodSync(dir, 0o000)
+      try { assert.equal(boundedRead(file, 16).code, 3) } finally { fs.chmodSync(dir, 0o755) }
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+
+  assert.deepEqual(M.boundedReadResult(0, 3, "abc", 16), { kind: "file", text: "abc" })
+  assert.deepEqual(M.boundedReadResult(0, 16, "x", 16).kind, "file")
+  assert.deepEqual(M.boundedReadResult(0, 17, "", 16).kind, "toolarge")
+  assert.deepEqual(M.boundedReadResult(2, 0, "", 16).kind, "absent")
+  for (const code of [1, 3, 124, 137, null]) assert.equal(M.boundedReadResult(code, 0, "", 16).kind, "unknown", String(code))
+})
+
+test("atomic writes: whole or not at all, replacing a link rather than writing through it", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "nordic-atomic-"))
+  const write = (file, text, bytes = Buffer.byteLength(text)) => {
+    const argv = M.atomicWriteCommand(file, bytes)
+    return spawnSync(argv[0], argv.slice(1), { input: text }).status
+  }
+  try {
+    const file = path.join(home, "cache.json")
+    assert.equal(write(file, "one"), 0)
+    assert.equal(fs.readFileSync(file, "utf8"), "one")
+    assert.equal(write(file, "två"), 0)
+    assert.equal(fs.readFileSync(file, "utf8"), "två")
+    // Cut short (the writer gone before the end): the file stays as it was.
+    assert.notEqual(write(file, '{"prefs":', 20), 0)
+    assert.equal(fs.readFileSync(file, "utf8"), "två")
+    const target = path.join(home, "elsewhere")
+    fs.writeFileSync(target, "keep")
+    const link = path.join(home, "linked.json")
+    fs.symlinkSync(target, link)
+    assert.equal(write(link, "new"), 0)
+    assert.equal(fs.readFileSync(target, "utf8"), "keep")
+    assert.ok(!fs.lstatSync(link).isSymbolicLink())
+    // A folder in the file's place: the rename fails and no temporary file stays.
+    const blocked = path.join(home, "blocked")
+    fs.mkdirSync(path.join(blocked, "inner"), { recursive: true })
+    assert.notEqual(write(blocked, "x"), 0)
+    assert.deepEqual(fs.readdirSync(home).filter((f) => f.startsWith("blocked.")), [])
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("UTF-8 lengths, and stores written within their caps", () => {
+  for (const text of ["", "abc", "Alingsås", "€", "😀x", "\ud800", "a\udc00b", "日本語"])
+    assert.equal(M.utf8Length(text), Buffer.byteLength(text), JSON.stringify(text))
+
+  // The cache drops its largest responses first, the preferences never.
+  const entry = (n) => ({ key: "k", body: "b".repeat(n), lastModified: "", expiresMs: 1, fetchedMs: 1 })
+  const cache = { forecast: entry(5000), nowcast: entry(300), sun: entry(100), elevations: { "1,2": 3 }, prefs: { mapStep: 2 } }
+  assert.equal(M.cacheText(cache, 100000), JSON.stringify(cache) + "\n")
+  const fitted = JSON.parse(M.cacheText(cache, 2000))
+  assert.deepEqual(Object.keys(fitted).sort(), ["elevations", "nowcast", "prefs", "sun"])
+  assert.deepEqual(Object.keys(JSON.parse(M.cacheText(cache, 30))), ["prefs"])
+  assert.ok(Buffer.byteLength(M.cacheText(cache, 2000)) <= 2000)
+
+  // The warning store drops its largest provider first.
+  const sources = { smhi: { warnings: ["x".repeat(4000)] }, fmi: { warnings: ["y"] } }
+  assert.deepEqual(Object.keys(JSON.parse(M.warningStoreTextWithin(sources, 1000)).sources), ["fmi"])
+  assert.equal(M.warningStoreTextWithin(sources, 100000), M.warningStoreText(sources))
+
+  // Ranked by bytes as written: tabs, escaped, take twice their length.
+  const padded = { forecast: entry(7000), nowcast: { ...entry(0), body: "\t".repeat(6000) }, sun: entry(4500) }
+  assert.deepEqual(Object.keys(JSON.parse(M.cacheText(padded, 13000))).sort(), ["forecast", "sun"])
+
+  // The largest favourites list and picked place written fit their caps:
+  // names and descriptions at their longest, of the characters that take
+  // the most bytes per character once written (three).
+  const worst = "界".repeat(1000)
+  const places = M.parseFavorites(JSON.stringify(Array.from({ length: 20 }, (_, i) =>
+    ({ name: worst, description: worst, latitude: 10 + i, longitude: 10, elevation: 100 }))))
+  assert.equal(places.length, M.FAVORITES_MAX)
+  assert.equal(places[0].name.length, M.MAX_PLACE_NAME_CHARS)
+  assert.equal(places[0].description.length, 2 * M.MAX_PLACE_NAME_CHARS + 2)
+  assert.ok(Buffer.byteLength(JSON.stringify(places, null, 2) + "\n") <= M.FAVORITES_FILE_MAX_BYTES)
+  const picked = JSON.stringify({ name: worst.slice(0, M.MAX_PLACE_NAME_CHARS), latitude: -89.123456789, longitude: -179.123456789, country: "SE" })
+  assert.ok(Buffer.byteLength(picked) <= M.LOCATION_FILE_MAX_BYTES)
 })
 
 test("chance pie slices are whole pixels; an odd pie's middle line stays unlit", () => {
@@ -774,32 +904,6 @@ test("location file and geocoding", () => {
   // No place set: a missing file (unsetLocation), or a valid one naming none.
   for (const raw of ["{}", '{"name":""}', '{"name":null,"latitude":null,"longitude":null}', '{"other":1}'])
     assert.deepEqual(M.parseLocationFile(raw), M.unsetLocation(), raw)
-
-  // Missing only when stat says so: a folder above that can't be searched
-  // hides the file without it being gone.
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "nordic-absence-"))
-  try {
-    const probe = (p) => execFileSync(M.absenceCommand(p)[0], M.absenceCommand(p).slice(1), { encoding: "utf8" }).trim()
-    const dir = path.join(home, "settings"), file = path.join(dir, "weather.json")
-    fs.mkdirSync(dir)
-    assert.equal(probe(file), "absent")
-    assert.equal(probe(path.join(home, "gone", "weather.json")), "absent")
-    fs.writeFileSync(file, "{}")
-    assert.equal(probe(file), "present")
-    // Links are followed, as Quickshell does: a dangling one is missing.
-    const link = path.join(dir, "link.json")
-    fs.symlinkSync(file, link)
-    assert.equal(probe(link), "present")
-    fs.rmSync(file)
-    assert.equal(probe(link), "absent")
-    fs.writeFileSync(file, "{}")
-    if (process.getuid() !== 0) {
-      fs.chmodSync(dir, 0o000)
-      try { assert.equal(probe(file), "unknown") } finally { fs.chmodSync(dir, 0o755) }
-    }
-  } finally {
-    fs.rmSync(home, { recursive: true, force: true })
-  }
 
   // Unknown, never "no place set": empty or cut off (mid-write), not an
   // object, a name that is not text, coordinates not both valid.

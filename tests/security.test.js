@@ -120,8 +120,11 @@ test("cache setup, downloads and composition refuse linked roots or tiles folder
     const invalidRoot = path.join(dir, "file-root")
     fs.writeFileSync(invalidRoot, "not a directory")
     for (const cache of [linkedRoot, linkedTiles, invalidRoot]) {
+      // The settings folder is made all the same: favourites and the
+      // location setting don't depend on the cache.
+      const settings = path.join(dir, "settings-" + path.basename(cache))
       for (const cmd of [
-        M.cacheSetupCommand(cache, path.join(dir, "settings")),
+        M.cacheSetupCommand(cache, settings),
         M.tileDownloadCommand(path.join(cache, "tiles"), [], "test"),
         M.frameComposeCommand(path.join(cache, "tiles"), 256, 192, 256, [])
       ]) {
@@ -129,6 +132,7 @@ test("cache setup, downloads and composition refuse linked roots or tiles folder
         assert.notEqual(r.status, 0)
         assert.match(r.stderr, /refusing a linked or invalid cache directory/)
       }
+      assert.ok(fs.statSync(settings).isDirectory())
     }
     for (const base of [outside, path.join(outside, "tiles")])
       for (const name of ["r_old.png", "f_old.png"])

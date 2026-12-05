@@ -711,6 +711,22 @@ function usableCache(parsed, nowMs) {
   return out
 }
 
+// The cache as written, within maxBytes: the largest responses are left out
+// until it fits (they are fetched again), and the elevations only after all
+// of them, so the preferences always stay.
+function cacheText(cache, maxBytes) {
+  var out = Object.assign({}, cache)
+  var text = JSON.stringify(out) + "\n"
+  if (fitsBytes(text, maxBytes)) return text
+  var kinds = largestFirst(out, CACHE_RESPONSE_KINDS.filter(function(kind) { return !!out[kind] }))
+  kinds.push("elevations")
+  for (var i = 0; !fitsBytes(text, maxBytes) && i < kinds.length; i++) {
+    delete out[kinds[i]]
+    text = JSON.stringify(out) + "\n"
+  }
+  return text
+}
+
 // MET asks clients not to fire in sync; spread refreshes out a little.
 function jitterMs(random) {
   return Math.floor((random === undefined ? Math.random() : random) * 120000)
@@ -1144,15 +1160,83 @@ function unsetLocation() {
   return { name: "", latitude: null, longitude: null }
 }
 
-// Whether a path is really missing, following links (as Quickshell's
-// FileView does, so a dangling link is missing to both): prints "present"
-// when stat sees it, "absent" for ENOENT (it, its link target or a folder
-// above it does not exist) and "unknown" for anything else, such as a
-// folder that can't be searched.
-function absenceCommand(path) {
-  var script = 'out=$(LC_ALL=C stat -L -- "$1" 2>&1 >/dev/null) && { echo present; exit 0; }\n'
-    + 'case $out in *"No such file or directory"*) echo absent ;; *) echo unknown ;; esac\n'
-  return ["bash", "-c", script, "bash", String(path)]
+// The most each of these files may hold. A read takes in one byte more, so
+// a larger file is seen as too large rather than cut short. Each covers the
+// largest file written to it: omarchy-weather-location's for a picked
+// place, FAVORITES_MAX places, and the cache and warning store, which are
+// kept within theirs when written (cacheText, warningStoreTextWithin; two
+// warning providers at their full MAX_WARNING_VERTICES take about 27 MB).
+var LOCATION_FILE_MAX_BYTES = 16 * 1024
+var FAVORITES_FILE_MAX_BYTES = 64 * 1024
+var CACHE_FILE_MAX_BYTES = 16 * 1024 * 1024
+var WARNINGS_FILE_MAX_BYTES = 32 * 1024 * 1024
+
+// argv reading a file outside the shell, so no more than maxBytes + 1 bytes
+// reach it: opened once, following links as Quickshell's FileView does, it
+// must be a plain file, and head takes the bytes from what was opened.
+// Exits 0 with them on stdout; 2 when the file is missing (ENOENT for it,
+// its link target or a folder above: stat tells this apart from a folder
+// that can't be searched; only its message's end is matched, never the
+// path in it); 3 for anything else; and timeout's 124 when opening or
+// reading stalls, as on a FIFO. Out of POSIX mode (POSIXLY_CORRECT), where
+// a failed open would end the script.
+function boundedReadCommand(path, maxBytes) {
+  var script = 'set +o posix\nexport LC_ALL=C\n'
+    + 'exec 2>/dev/null 3<"$1" || {\n'
+    + '  if out=$(stat -L -- "$1" 2>&1 >/dev/null); then exit 3; fi\n'
+    + '  case $out in *": No such file or directory") exit 2 ;; *) exit 3 ;; esac\n'
+    + '}\n'
+    + '[ -f /dev/fd/3 ] || exit 3\n'
+    + 'exec head -c "$(($2 + 1))" <&3\n'
+  return ["timeout", "5", "bash", "-c", script, "bash", String(path), String(maxBytes)]
+}
+
+// What a bounded read found: { kind, text } with kind "file" (text is the
+// file's), "absent", "toolarge" or "unknown". bytes: its output's length.
+function boundedReadResult(exitCode, bytes, text, maxBytes) {
+  if (exitCode === 2) return { kind: "absent", text: "" }
+  if (exitCode !== 0) return { kind: "unknown", text: "" }
+  if (bytes > maxBytes) return { kind: "toolarge", text: "" }
+  return { kind: "file", text: String(text) }
+}
+
+// argv writing stdin, `bytes` long, to a file whole or not at all: into a
+// new file beside it, renamed into place only once all of it is there (a
+// writer that stops early, as when the shell exits, leaves the file as it
+// was), so a reader never sees part of it and a link in its place is
+// replaced, not written through. Exits 0 once it is there.
+function atomicWriteCommand(path, bytes) {
+  var script = 'tmp=$(mktemp -- "$1.XXXXXX") || exit 1\n'
+    + 'trap \'rm -f -- "$tmp"\' EXIT\n'
+    + 'cat > "$tmp" && [[ $(stat -c %s -- "$tmp") == "$2" ]] && mv -fT -- "$tmp" "$1" && trap - EXIT\n'
+  return ["timeout", "30", "bash", "-c", script, "bash", String(path), String(bytes)]
+}
+
+// Bytes of text as UTF-8 (a lone surrogate counts as the 3 bytes Qt writes
+// in its place).
+function utf8Length(text) {
+  var s = String(text), n = 0
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i)
+    if (c < 0x80) n += 1
+    else if (c < 0x800) n += 2
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      n += 4
+      i++
+    } else n += 3
+  }
+  return n
+}
+
+function fitsBytes(text, maxBytes) {
+  return text.length * 3 <= maxBytes || utf8Length(text) <= maxBytes
+}
+
+// keys of object, the largest as written (JSON, UTF-8) first.
+function largestFirst(object, keys) {
+  var size = {}
+  keys.forEach(function(key) { size[key] = utf8Length(JSON.stringify(object[key])) })
+  return keys.slice().sort(function(a, b) { return size[b] - size[a] })
 }
 
 // True when weather.json names no place (no name, no coordinates): the
@@ -2197,6 +2281,20 @@ function warningStoreText(sources) {
   return JSON.stringify({ version: WARNING_STORE_VERSION, sources: sources }) + "\n"
 }
 
+// The warning store as written, within maxBytes: the largest providers'
+// sources are left out until it fits (they are fetched again in full).
+function warningStoreTextWithin(sources, maxBytes) {
+  var out = Object.assign({}, sources)
+  var text = warningStoreText(out)
+  if (fitsBytes(text, maxBytes)) return text
+  var providers = largestFirst(out, Object.keys(out))
+  for (var i = 0; !fitsBytes(text, maxBytes) && i < providers.length; i++) {
+    delete out[providers[i]]
+    text = warningStoreText(out)
+  }
+  return text
+}
+
 // → the sources, or {} when the file is missing, from another version or
 // not what it should be.
 // Sources as the parsers above produce them, each within the parsers' own
@@ -2996,12 +3094,12 @@ function cacheGuardScript() {
 }
 
 // The cache files are this plugin's own: a link in their place is never
-// ours, and a save (atomic, through Qt's QSaveFile) would write through it
-// to wherever it points. Such a link is removed before anything is read or
-// written; anything else that isn't a plain file refuses the cache.
+// ours, and a read would follow it to wherever it points. Such a link is
+// removed before anything is read; anything else that isn't a plain file
+// refuses the cache.
 function cacheSetupCommand(cacheDir, settingsDir) {
-  var script = 'set -euo pipefail\ncache=$1; dir="$cache/tiles"\n'
-    + cacheGuardScript() + 'mkdir -p -- "$dir" "$2"\n'
+  var script = 'set -euo pipefail\ncache=$1; dir="$cache/tiles"\nmkdir -p -- "$2"\n'
+    + cacheGuardScript() + 'mkdir -p -- "$dir"\n'
     + 'for f in "$cache/cache.json" "$cache/warnings.json"; do\n'
     + '  if [[ -L $f ]]; then rm -f -- "$f"\n'
     + '  elif [[ -e $f && ! -f $f ]]; then echo "nordic-weather: refusing $f, not a file" >&2; exit 1; fi\n'
@@ -3156,6 +3254,7 @@ if (typeof module !== "undefined") {
     skyColor: skyColor,
     faintGlyphAlpha: faintGlyphAlpha,
     warningStoreText: warningStoreText,
+    warningStoreTextWithin: warningStoreTextWithin,
     parseWarningStore: parseWarningStore,
     userAgent: userAgent,
     STRINGS: STRINGS,
@@ -3207,6 +3306,7 @@ if (typeof module !== "undefined") {
     isFresh: isFresh,
     cacheEntryFromResponse: cacheEntryFromResponse,
     usableCache: usableCache,
+    cacheText: cacheText,
     MAX_CACHE_TTL_MS: MAX_CACHE_TTL_MS,
     plausibleElevation: plausibleElevation,
     jitterMs: jitterMs,
@@ -3229,7 +3329,14 @@ if (typeof module !== "undefined") {
     moonPhaseAt: moonPhaseAt,
     parseLocationFile: parseLocationFile,
     unsetLocation: unsetLocation,
-    absenceCommand: absenceCommand,
+    LOCATION_FILE_MAX_BYTES: LOCATION_FILE_MAX_BYTES,
+    FAVORITES_FILE_MAX_BYTES: FAVORITES_FILE_MAX_BYTES,
+    CACHE_FILE_MAX_BYTES: CACHE_FILE_MAX_BYTES,
+    WARNINGS_FILE_MAX_BYTES: WARNINGS_FILE_MAX_BYTES,
+    boundedReadCommand: boundedReadCommand,
+    boundedReadResult: boundedReadResult,
+    atomicWriteCommand: atomicWriteCommand,
+    utf8Length: utf8Length,
     parseGeocodingResults: parseGeocodingResults,
     locationCommit: locationCommit,
     buildCurrent: buildCurrent,

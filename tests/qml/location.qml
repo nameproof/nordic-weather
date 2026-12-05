@@ -15,6 +15,7 @@ Scope {
   property double started: Date.now()
   property double since: Date.now()
   property bool busy: false
+  property int statsBefore: 0
 
   Weather.Service {
     id: service
@@ -31,6 +32,19 @@ Scope {
   Process {
     id: shell
     onExited: test.busy = false
+  }
+
+  FileView {
+    id: statLog
+    path: Quickshell.env("STAT_LOG")
+    preload: false
+    blockAllReads: true
+    printErrors: false
+  }
+  // stat calls that found nothing (the reader asks it only then).
+  function missingStats() {
+    statLog.reload()
+    return statLog.text().split("\n").filter(function(line) { return line !== "" && line !== "0" }).length
   }
 
   function lookups() {
@@ -59,6 +73,21 @@ Scope {
     service.detectLocation()
     check(lookups() === 0, "no lookup while unknown")
     return true
+  }
+
+  function noFolder() {
+    // No settings folder at start: the setting is automatic; the folder the
+    // service then makes is watched, so a place set long after is seen.
+    switch (stage) {
+    case 0:
+      if (service.locationSetting !== "auto" || shown() !== "Stubby1" || !waited(2500)) return false
+      next()
+      sh('omarchy-weather-location --set Later 59,11')
+      return false
+    case 1:
+      return service.locationSetting === "fixed" && shown() === "Later"
+    }
+    return false
   }
 
   function step() {
@@ -186,6 +215,39 @@ Scope {
       if (service.locationSetting !== "fixed" || shown() !== "Atomic") return false
       check(test.settings.indexOf("unknown") >= 0 && test.settings.indexOf("auto") < 0, "unknown between auto and fixed: " + test.settings)
       check(lookups() === 4, "no lookup while the change is read")
+      next()
+      sh('omarchy-weather-location --clear')
+      return false
+    case 17:
+      if (service.locationSetting !== "auto" || shown() !== "Stubby5") return false
+      next()
+      // A read that has found the file missing (its stat answers 0.6 s
+      // late), then a pick saved before it answers: the answer is out of date.
+      test.statsBefore = missingStats()
+      service.readLocation()
+      return false
+    case 18:
+      if (missingStats() === test.statsBefore) return false
+      service.pickSuggestion({ name: "Late", latitude: 62, longitude: 15 })
+      next()
+      return false
+    case 19:
+      if (!waited(1500)) return false
+      check(service.locationSetting === "fixed" && shown() === "Late", "a read from before a pick does not undo it")
+      check(lookups() === 5, "no lookup from a read before a pick")
+      next()
+      // Past its cap, though its first bytes would read as a place (a valid
+      // object, then spaces): unknown, the place kept.
+      sh('{ printf \'{"name":"Big","latitude":63,"longitude":15}\'; head -c 20000 /dev/zero | tr "\\0" " "; } > "$1"')
+      return false
+    case 20:
+      if (service.locationSetting !== "unknown") return false
+      next()
+      return false
+    case 21:
+      if (!waited(1500)) return false
+      check(service.locationSetting === "unknown" && shown() === "Late", "a file past its cap keeps the place shown")
+      check(lookups() === 5, "no lookup for a file past its cap")
       return true
     }
     return false
@@ -199,7 +261,7 @@ Scope {
       if (test.busy) return
       try {
         if (Date.now() - test.started > 25000) throw new Error("timed out")
-        if (test.mode === "cold" ? test.cold() : test.step()) {
+        if (test.mode === "cold" ? test.cold() : test.mode === "nofolder" ? test.noFolder() : test.step()) {
           console.log("LOCATION_SERVICE_PASS")
           Qt.exit(0)
         }

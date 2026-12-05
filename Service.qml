@@ -101,7 +101,7 @@ Scope {
 
   onAnyOpenChanged: if (anyOpen) {
     openedMs = Date.now()
-    locationFile.reload()
+    readLocation()
     rebuild()
     Qt.callLater(maybeFetch, false)
   }
@@ -391,7 +391,7 @@ Scope {
 
   function writeCache() {
     if (!cacheLoaded || !cacheReady) return
-    cacheFile.save(JSON.stringify(cache) + "\n")
+    cacheFile.save(Model.cacheText(cache, Model.CACHE_FILE_MAX_BYTES))
   }
 
 
@@ -543,7 +543,7 @@ Scope {
   }
 
   function writeWarnStore() {
-    if (cacheReady) warnFile.save(Model.warningStoreText(warnStore))
+    if (cacheReady) warnFile.save(Model.warningStoreTextWithin(warnStore, Model.WARNINGS_FILE_MAX_BYTES))
   }
 
   function handleWarningResponse(kind, url, raw) {
@@ -631,19 +631,17 @@ Scope {
     }
   }
 
-  // Only this service writes it, so there is nothing to watch.
-  SavedFile {
+  // Only this service writes it, so there is nothing to watch. Anything
+  // but a file within WARNINGS_FILE_MAX_BYTES starts an empty store.
+  BoundedFile {
     id: warnFile
-    atomicWrites: true
-    printErrors: false
-    onLoaded: {
-      root.warnStore = Model.parseWarningStore(text())
-      root.warnStoreLoaded = true
-      root.rebuild()
-      root.maybeFetch(false)
-    }
-    onLoadFailed: {
-      if (root.warnStoreLoaded) return
+    maxBytes: Model.WARNINGS_FILE_MAX_BYTES
+    skipUnchanged: true
+    onReadFinished: function(kind, text) {
+      if (kind === "file") {
+        root.warnStore = Model.parseWarningStore(text)
+        root.rebuild()
+      }
       root.warnStoreLoaded = true
       root.maybeFetch(false)
     }
@@ -701,9 +699,11 @@ Scope {
       writeCache()
     }
     location = { name: suggestion.name, latitude: suggestion.latitude, longitude: suggestion.longitude }
-    // Fixed from now, ahead of the file: a running lookup must not land.
+    // Fixed from now, ahead of the file: a running lookup must not land,
+    // nor a read of the file from before the pick.
     configuredLocation = location
     locationSetting = "fixed"
+    locationEpoch++
     persistLocation(["--set", suggestion.name, suggestion.latitude + "," + suggestion.longitude])
     // Already-cached place: nothing to wait for.
     if (!forecastProc.running) finishSavingLocation()
@@ -742,8 +742,18 @@ Scope {
     if (next) pickSuggestion(next)
   }
 
+  // One save at a time; the newest asked for meanwhile follows it. Bounded
+  // in time: the CLI writes through a FIFO in the file's place.
+  // locationSaving: from a save's start until its end is handled.
+  property bool locationSaving: false
+  property var pendingLocationSave: null
   function persistLocation(args) {
-    locationSaveProc.command = ["omarchy-weather-location"].concat(args)
+    if (locationSaving) {
+      pendingLocationSave = args
+      return
+    }
+    locationSaving = true
+    locationSaveProc.command = ["timeout", "5", "omarchy-weather-location"].concat(args)
     locationSaveProc.running = true
   }
 
@@ -1103,9 +1113,12 @@ Scope {
 
   // ---------------------------------------------------------------- files
 
+  // Watches weather.json; never reads it (preload off, text() unused), as
+  // a FileView reads a whole file. Reads go through locationReader.
   FileView {
     id: locationFile
     path: Quickshell.env("HOME") + "/.local/state/omarchy/settings/weather.json"
+    preload: false
     watchChanges: true
     printErrors: false
     // Unknown until the change is read (locationSettle): nothing may start
@@ -1116,59 +1129,43 @@ Scope {
       root.locationRetries = 0
       locationSettle.restart()
     }
-    // While locationSettle waits, its read is the one to go by: an answer
-    // now may come from a read begun before the change.
-    onLoaded: {
-      if (locationSettle.running) return
-      root.locationEpoch++
-      root.readLocationSetting(Model.parseLocationFile(text()))
-    }
-    // Only a missing file means no place set (confirmAbsent); any other
-    // failure is unknown.
-    onLoadFailed: function(error) {
-      if (locationSettle.running) return
-      if (error === FileViewError.FileNotFound) {
-        root.notFoundEpoch = root.locationEpoch
-        root.confirmAbsent()
-      } else {
-        root.locationEpoch++
-        root.readLocationSetting(null)
-      }
-    }
   }
 
-  // Counts changes to weather.json and reads of it that found it, so an
-  // answer about it that took a while can tell whether it is still the
-  // latest (another read finding nothing agrees with it).
+  // Counts what can make a read of weather.json out of date: a change to
+  // it, a picked place and the end of saving one.
   property int locationEpoch: 0
-  property int notFoundEpoch: -1
-  property int absenceEpoch: -1
+  property int locationReadEpoch: -1
+  property bool locationReadAgain: false
 
-  // Quickshell reports a file it can't see as not found, also when a folder
-  // above it can't be searched. stat, following links as Quickshell does,
-  // tells the two apart (Model.absenceCommand): only a missing file is no
-  // place set; one there after all, or any other answer, is unknown and
-  // read again within the same limit. An answer that arrives after a newer
-  // change or read is dropped; if that newer read also found nothing, it
-  // is asked again.
-  function confirmAbsent() {
-    if (absenceProbe.running) return
-    absenceEpoch = locationEpoch
-    absenceProbe.command = Model.absenceCommand(locationFile.path)
-    absenceProbe.running = true
+  // One read at a time (Model.boundedReadCommand, at most
+  // LOCATION_FILE_MAX_BYTES); one asked for meanwhile follows it. None
+  // while a picked place is saved: the save's end reads the file.
+  function readLocation() {
+    if (locationSaving) return
+    if (locationReader.reading) {
+      locationReadAgain = true
+      return
+    }
+    locationReadEpoch = locationEpoch
+    locationReader.load()
   }
 
-  Process {
-    id: absenceProbe
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        if (root.absenceEpoch !== root.locationEpoch) {
-          if (root.notFoundEpoch === root.locationEpoch) Qt.callLater(root.confirmAbsent)
-          return
-        }
-        root.readLocationSetting(text.trim() === "absent" ? Model.unsetLocation() : null)
+  // A read's answer counts only while nothing has made it out of date and
+  // no newer read is due (locationSettle, a save); a newer read follows
+  // whatever dropped it. A missing file (or dangling link) is no place
+  // set; too large, unreadable or anything else is unknown.
+  BoundedFile {
+    id: locationReader
+    path: locationFile.path
+    maxBytes: Model.LOCATION_FILE_MAX_BYTES
+    onReadFinished: function(kind, text) {
+      if (root.locationReadAgain) {
+        root.locationReadAgain = false
+        root.readLocation()
+        return
       }
+      if (root.locationReadEpoch !== root.locationEpoch || locationSettle.running || root.locationSaving) return
+      root.readLocationSetting(kind === "absent" ? Model.unsetLocation() : kind === "file" ? Model.parseLocationFile(text) : null)
     }
   }
 
@@ -1191,9 +1188,9 @@ Scope {
 
   // parsed: Model.parseLocationFile's answer, null when unknown.
   function readLocationSetting(parsed) {
-    // While a picked place is being saved, a read may have started before
-    // the pick: its answer is stale. The save's end reads the file again.
-    if (locationSaveProc.running) return
+    // While a picked place is being saved, the file may still hold the
+    // place before it. The save's end reads the file again.
+    if (locationSaving) return
     if (!parsed) {
       locationSetting = "unknown"
       if (locationRetries < 8) {
@@ -1252,7 +1249,7 @@ Scope {
   Timer {
     id: locationSettle
     interval: 250
-    onTriggered: locationFile.reload()
+    onTriggered: root.readLocation()
   }
 
   // The first read can race shell startup (seen with the built-in); one
@@ -1260,53 +1257,73 @@ Scope {
   Timer {
     interval: 1500
     running: true
-    onTriggered: locationFile.reload()
+    onTriggered: root.readLocation()
   }
 
-  SavedFile {
+  // Watches the favourites file; favoritesFile reads it.
+  FileView {
+    id: favoritesWatch
+    path: root.favoritesPath
+    preload: false
+    watchChanges: true
+    printErrors: false
+    onFileChanged: favoritesFile.load()
+  }
+
+  // A read that ends while a save of ours is under way may hold the list
+  // from before it: it is dropped, and the file is read again once the
+  // saves are done. Only a file that is there changes the list.
+  BoundedFile {
     id: favoritesFile
     path: root.favoritesPath
-    watchChanges: true
-    atomicWrites: true
-    printErrors: false
-    onFileChanged: reload()
-    onLoaded: root.favorites = Model.parseFavorites(text())
+    maxBytes: Model.FAVORITES_FILE_MAX_BYTES
+    onReadFinished: function(kind, text) {
+      if (!saving && kind === "file") root.favorites = Model.parseFavorites(text)
+    }
+    onSaveFinished: if (!saving) load()
   }
 
   Process {
     id: mkdirProc
+    property var code: null
     // The settings folder too, for the favourites file.
     command: Model.cacheSetupCommand(root.cacheDir, Quickshell.env("HOME") + "/.local/state/omarchy/settings")
     running: true
-    onExited: (exitCode) => {
-      if (exitCode === 0) {
-        root.cacheReady = true
-        cacheFile.path = root.cacheDir + "/cache.json"
-        warnFile.path = root.cacheDir + "/warnings.json"
-      } else {
-        console.warn("nordic-weather: cache directory unavailable")
-        root.cacheLoaded = true
-        root.warnStoreLoaded = true
-        root.rebuild()
-        root.maybeFetch(false)
-      }
+    onExited: (exitCode) => { code = exitCode }
+    // Also when it fails to start, which signals nothing else.
+    onRunningChanged: if (!running) Qt.callLater(root.setupEnded)
+  }
+
+  function setupEnded() {
+    // The settings folder may be new: a watch on a folder that was missing
+    // sees nothing, so both watch afresh before the first reads.
+    locationFile.reload()
+    favoritesWatch.reload()
+    readLocation()
+    favoritesFile.load()
+    if (mkdirProc.code === 0) {
+      cacheReady = true
+      cacheFile.path = cacheDir + "/cache.json"
+      warnFile.path = cacheDir + "/warnings.json"
+      cacheFile.load()
+      warnFile.load()
+    } else {
+      console.warn("nordic-weather: cache directory unavailable")
+      cacheLoaded = true
+      warnStoreLoaded = true
+      rebuild()
+      maybeFetch(false)
     }
   }
 
-  // Only this service writes it, so there is nothing to watch.
-  SavedFile {
+  // Only this service writes it, so there is nothing to watch. Anything
+  // but a file within CACHE_FILE_MAX_BYTES starts an empty cache.
+  BoundedFile {
     id: cacheFile
-    atomicWrites: true
-    printErrors: false
-    onLoaded: {
-      root.cache = Model.usableCache(Model.parseJson(text()), Date.now())
-      root.cacheLoaded = true
-      root.rebuild()
-      root.maybeFetch(false)
-    }
-    onLoadFailed: {
-      if (root.cacheLoaded) return
-      root.cache = ({})
+    maxBytes: Model.CACHE_FILE_MAX_BYTES
+    skipUnchanged: true
+    onReadFinished: function(kind, text) {
+      root.cache = kind === "file" ? Model.usableCache(Model.parseJson(text), Date.now()) : ({})
       root.cacheLoaded = true
       root.rebuild()
       root.maybeFetch(false)
@@ -1316,34 +1333,114 @@ Scope {
   // ---------------------------------------------------------------- processes
 
   // Inline components can use this file's ids (Quickshell guide).
-  // A file saved one write at a time. Quickshell's FileView waits, on the
-  // shell's GUI thread, for a save still under way when the next one
-  // starts; so a save asked for meanwhile waits here instead, and only the
-  // newest text is written once the current save ends.
-  component SavedFile: FileView {
-    property bool saving: false
+  // A file read and written outside the shell, where a FileView would read
+  // all of it into the shell and wait on the shell's GUI thread for a save
+  // under way. A read takes in at most maxBytes + 1 bytes
+  // (Model.boundedReadCommand); one asked for while one runs follows it,
+  // and the earlier answer is dropped. A save replaces the file whole
+  // (Model.atomicWriteCommand), one at a time; of those asked for
+  // meanwhile only the newest is written, once the current one ends.
+  component BoundedFile: QtObject {
+    id: bounded
+    property string path: ""
+    property int maxBytes: 0
+    // Skips a save of the text last written: for a file only this service
+    // writes.
+    property bool skipUnchanged: false
+    property var reader: null
+    property bool readAgain: false
+    property var writing: null
     property var pending: null
+    property var written: null
+    property var writeCode: null
+    readonly property bool reading: reader !== null
+    readonly property bool saving: writing !== null
+    signal readFinished(string kind, string text)
+    signal saveFinished(bool ok)
+
+    function load() {
+      if (path === "") return
+      if (reader !== null) {
+        readAgain = true
+        return
+      }
+      reader = boundedReader.createObject(bounded, { file: bounded, command: Model.boundedReadCommand(path, maxBytes), running: true })
+    }
+    function readEnded(answer) {
+      reader = null
+      if (readAgain) {
+        readAgain = false
+        load()
+        return
+      }
+      readFinished(answer.kind, answer.text)
+    }
+
     function save(text) {
-      if (saving) {
+      if (path === "") return
+      if (writing !== null) {
         pending = text
         return
       }
-      // FileView skips a save of the text it already holds, without
-      // signalling: nothing would end this one.
-      if (text === this.text()) return
-      saving = true
-      setText(text)
+      if (skipUnchanged && text === written) return
+      writing = text
+      writeCode = null
+      writer.stdinEnabled = true
+      writer.command = Model.atomicWriteCommand(path, Model.utf8Length(text))
+      writer.running = true
     }
     function saveEnded() {
-      saving = false
-      if (pending === null) return
-      var next = pending
-      pending = null
-      save(next)
+      if (writer.running || writing === null) return
+      const ok = writeCode === 0
+      if (!ok) console.warn("nordic-weather: saving " + path + " failed (" + writeCode + ")")
+      written = ok ? writing : null
+      writing = null
+      if (pending !== null) {
+        const next = pending
+        pending = null
+        save(next)
+      }
+      saveFinished(ok)
     }
-    // Later: when these fire, the finished save is still the live one.
-    onSaved: Qt.callLater(saveEnded)
-    onSaveFailed: Qt.callLater(saveEnded)
+
+    property Process writer: Process {
+      onStarted: {
+        write(bounded.writing)
+        stdinEnabled = false
+      }
+      onExited: function(exitCode) { bounded.writeCode = exitCode }
+      // Also when it fails to start, which signals nothing else.
+      onRunningChanged: if (!running) Qt.callLater(bounded.saveEnded)
+    }
+  }
+
+  // One read of a BoundedFile, gone once it has answered (so its output
+  // isn't kept): the file's text, or why there is none.
+  Component {
+    id: boundedReader
+    Process {
+      id: readProc
+      property var file: null
+      property var answer: null
+      stdout: StdioCollector {
+        id: readOut
+        waitForEnd: true
+      }
+      onExited: function(exitCode) {
+        var bytes = readOut.data.byteLength
+        var max = readProc.file.maxBytes
+        readProc.answer = Model.boundedReadResult(exitCode, bytes, bytes > max ? "" : readOut.text, max)
+      }
+      // Also when it fails to start, which signals nothing else.
+      onRunningChanged: if (!running) Qt.callLater(readProc.finish)
+      function finish() {
+        if (running) return
+        var file = readProc.file
+        var answer = readProc.answer || { kind: "unknown", text: "" }
+        destroy()
+        file.readEnded(answer)
+      }
+    }
   }
 
   component FetchProcess: Process {
@@ -1453,11 +1550,23 @@ Scope {
     id: locationSaveProc
     onExited: function(exitCode) {
       if (exitCode !== 0) console.warn("nordic-weather: omarchy-weather-location failed (" + exitCode + ")")
-      // A read may still be under way, which would swallow this one; the
-      // settle read follows it.
-      locationFile.reload()
-      locationSettle.restart()
     }
+    // Also when it fails to start, which signals nothing else.
+    onRunningChanged: if (!running) Qt.callLater(root.locationSaveEnded)
+  }
+
+  // A read from before the save's end is out of date; the file is read
+  // after a settle, as its change may still be on its way.
+  function locationSaveEnded() {
+    locationSaving = false
+    locationEpoch++
+    if (pendingLocationSave !== null) {
+      const next = pendingLocationSave
+      pendingLocationSave = null
+      persistLocation(next)
+      return
+    }
+    locationSettle.restart()
   }
 
   // ---------------------------------------------------------------- timers
