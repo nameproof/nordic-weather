@@ -140,7 +140,7 @@ exit $rc
       const runtime = path.join(dir, "runtime")
       fs.mkdirSync(runtime, { mode: 0o700 })
       const result = spawnSync("qs", ["-p", path.join(dir, "shell.qml"), "--no-color"], {
-        encoding: "utf8", timeout: 30000,
+        encoding: "utf8", timeout: 45000,
         env: { ...process.env, HOME: path.join(dir, "home"), PATH: `${bin}:/usr/share/omarchy/bin:${process.env.PATH}`,
           GEO_LOG: log, STAT_LOG: path.join(dir, "stat.log"), LOCATION_TEST_MODE: mode, QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software",
           XDG_RUNTIME_DIR: runtime, XDG_CACHE_HOME: path.join(dir, "cache"), QML_DISABLE_DISK_CACHE: "1",

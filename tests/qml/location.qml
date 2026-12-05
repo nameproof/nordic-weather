@@ -21,7 +21,9 @@ Scope {
     id: service
     function maybeFetch(force) {}
     onLocationSettingChanged: test.settings.push(locationSetting)
+    onLocationSaved: test.saved++
   }
+  property int saved: 0
   property var settings: []
   FileView {
     id: geoLog
@@ -63,6 +65,8 @@ Scope {
     if (!ok) throw new Error(description)
   }
   function shown() { return service.location.name }
+  // Answers the shown place's forecast request (failed, as offline).
+  function answerForecast() { service.handleResponse("forecast", service.requestUrls().forecast, "HTTP/2 503\r\n\r\n") }
 
   function cold() {
     // weather.json cut off from the start: nothing is known, so nothing is
@@ -188,6 +192,8 @@ Scope {
       // A place picked while that lookup runs wins over it.
       service.pickSuggestion({ name: "Picked", latitude: 60, longitude: 15 })
       check(service.locationSetting === "fixed", "a pick is fixed at once")
+      service.search("")
+      check(service.savingLocation, "a search while a pick is saved leaves it saving")
       // A read from before the pick, answering while the pick is saved.
       service.readLocationSetting({ name: "", latitude: null, longitude: null })
       check(service.locationSetting === "fixed", "a stale read does not undo a pick")
@@ -198,6 +204,9 @@ Scope {
       check(shown() === "Picked", "a lookup finishing after a pick does not land")
       check(service.locationSetting === "fixed" && service.configuredLocation.name === "Picked", "the pick is read back")
       check(lookups() === 3, "no lookup for a picked place")
+      check(service.savingLocation && test.saved === 0, "a saved pick waits for its forecast")
+      answerForecast()
+      check(!service.savingLocation && test.saved === 1, "a pick finishes once its forecast is answered")
       next()
       // A dangling link is missing (to Quickshell and stat alike): automatic.
       sh('rm -f "$1"; ln -s "$1.gone" "$1"')
@@ -229,12 +238,16 @@ Scope {
     case 18:
       if (missingStats() === test.statsBefore) return false
       service.pickSuggestion({ name: "Late", latitude: 62, longitude: 15 })
+      // Its forecast already cached: done once saved.
+      service.cache = Object.assign({}, service.cache, { forecast: { key: service.requestUrls().forecast,
+        body: '{"properties":{"timeseries":[]}}', lastModified: "", expiresMs: 0, fetchedMs: 0 } })
       next()
       return false
     case 19:
       if (!waited(1500)) return false
       check(service.locationSetting === "fixed" && shown() === "Late", "a read from before a pick does not undo it")
       check(lookups() === 5, "no lookup from a read before a pick")
+      check(test.saved === 2, "a pick with its forecast cached finishes once saved")
       next()
       // Past its cap, though its first bytes would read as a place (a valid
       // object, then spaces): unknown, the place kept.
@@ -248,6 +261,39 @@ Scope {
       if (!waited(1500)) return false
       check(service.locationSetting === "unknown" && shown() === "Late", "a file past its cap keeps the place shown")
       check(lookups() === 5, "no lookup for a file past its cap")
+      check(test.saved === 2, "each saved pick finishes: " + test.saved)
+      next()
+      sh('omarchy-weather-location --clear')
+      return false
+    case 22:
+      if (service.locationSetting !== "auto" || shown() !== "Stubby6") return false
+      next()
+      // The settings folder can't be written: the pick's save fails.
+      sh('chmod 555 "$(dirname "$1")"')
+      return false
+    case 23:
+      service.pickSuggestion({ name: "Unsaved", latitude: 64, longitude: 16 })
+      next()
+      return false
+    case 24:
+      if (!waited(1500)) return false
+      check(service.locationSaveFailed && !service.savingLocation, "the picker is told the place wasn't saved")
+      check(service.locationSetting === "auto" && shown() === "Stubby6", "a failed save goes back to the setting before it")
+      check(lookups() === 6, "no lookup after a failed save")
+      check(test.saved === 2, "a failed save does not finish the pick")
+      next()
+      sh('chmod 755 "$(dirname "$1")"')
+      return false
+    case 25:
+      // Two picks in a row, the second refused by the CLI (latitude 999):
+      // back to the first, which was saved, not to the place before both.
+      service.pickSuggestion({ name: "Queued", latitude: 65, longitude: 17 })
+      service.pickSuggestion({ name: "Refused", latitude: 999, longitude: 17 })
+      next()
+      return false
+    case 26:
+      if (!service.locationSaveFailed) return false
+      check(shown() === "Queued" && service.locationSetting === "fixed", "a failed save after a saved one goes back to the saved one")
       return true
     }
     return false
@@ -260,7 +306,7 @@ Scope {
     onTriggered: {
       if (test.busy) return
       try {
-        if (Date.now() - test.started > 25000) throw new Error("timed out")
+        if (Date.now() - test.started > 40000) throw new Error("timed out")
         if (test.mode === "cold" ? test.cold() : test.mode === "nofolder" ? test.noFolder() : test.step()) {
           console.log("LOCATION_SERVICE_PASS")
           Qt.exit(0)

@@ -360,7 +360,13 @@ Scope {
       recordFailure(kind, url, response.status ? "HTTP " + response.status : "network error")
     }
 
-    if (kind === "forecast" && current) finishSavingLocation()
+    if (kind === "forecast" && current) {
+      forecastAnswered = url
+      finishSavingLocation()
+    }
+    // The location moved on while this request was out, which held off
+    // the request for the new one: ask for it now.
+    if (urls && urls[kind] !== undefined && !current) Qt.callLater(maybeFetch, false)
     // An awaited radar index is answered only once it is stored: ended
     // earlier, the radar would briefly count as usable with the old index
     // and start loading from it.
@@ -652,6 +658,8 @@ Scope {
   property var locationSuggestions: []
   property bool geocodeSearched: false
   property bool savingLocation: false
+  // The last picked place could not be saved; the picker says so.
+  property bool locationSaveFailed: false
   property string geocodePendingQuery: ""
   property string geocodeActiveQuery: ""
 
@@ -661,6 +669,9 @@ Scope {
   // One request at a time; if the query moved on while a request was in
   // flight, the latest query is fetched right after. (Panels debounce typing.)
   function search(text) {
+    // A pick being saved holds the picker until it is done.
+    if (savingLocation) return
+    locationSaveFailed = false
     var query = Model.searchQuery(text)
     if (query.length < 2) {
       clearSearch()
@@ -675,6 +686,7 @@ Scope {
     locationSuggestions = []
     geocodeSearched = false
     savingLocation = false
+    locationSaveFailed = false
   }
 
   function searchBusy() {
@@ -687,9 +699,17 @@ Scope {
     geocodeProc.running = true
   }
 
+  // The setting to go back to if a pick's save fails: from before the
+  // first of picks in a row, then from the last one saved.
+  property var prePick: null
+  // The forecast URL a response last answered (or failed) for.
+  property string forecastAnswered: ""
+
   function pickSuggestion(suggestion) {
     if (!suggestion) return
+    if (prePick === null) prePick = { configured: configuredLocation, setting: locationSetting, location: location }
     savingLocation = true
+    locationSaveFailed = false
     if (typeof suggestion.elevation === "number") {
       const next = Object.assign({}, cache)
       const elevations = Object.assign({}, next.elevations || {})
@@ -704,13 +724,20 @@ Scope {
     configuredLocation = location
     locationSetting = "fixed"
     locationEpoch++
-    persistLocation(["--set", suggestion.name, suggestion.latitude + "," + suggestion.longitude])
-    // Already-cached place: nothing to wait for.
-    if (!forecastProc.running) finishSavingLocation()
+    persistLocation(["--set", suggestion.name, suggestion.latitude + "," + suggestion.longitude], location)
   }
 
+  // The shown place's forecast is there to show: cached, answered (or
+  // failed) since, or not to be asked for while offline.
+  function forecastSettled() {
+    var urls = requestUrls()
+    if (!urls || offline) return true
+    return forecastAnswered === urls.forecast || (!!cache.forecast && cache.forecast.key === urls.forecast)
+  }
+
+  // Done once the pick is saved and its forecast is settled.
   function finishSavingLocation() {
-    if (!savingLocation) return
+    if (!savingLocation || locationSaving || !cacheLoaded || !forecastSettled()) return
     clearSearch()
     locationSaved()
   }
@@ -745,14 +772,19 @@ Scope {
   // One save at a time; the newest asked for meanwhile follows it. Bounded
   // in time: the CLI writes through a FIFO in the file's place.
   // locationSaving: from a save's start until its end is handled.
+  // place: what the save sets, for prePick once it is saved.
   property bool locationSaving: false
+  property var locationSaveCode: null
+  property var locationSavePlace: null
   property var pendingLocationSave: null
-  function persistLocation(args) {
+  function persistLocation(args, place) {
     if (locationSaving) {
-      pendingLocationSave = args
+      pendingLocationSave = { args: args, place: place }
       return
     }
     locationSaving = true
+    locationSaveCode = null
+    locationSavePlace = place
     locationSaveProc.command = ["timeout", "5", "omarchy-weather-location"].concat(args)
     locationSaveProc.running = true
   }
@@ -1313,6 +1345,7 @@ Scope {
       warnStoreLoaded = true
       rebuild()
       maybeFetch(false)
+      finishSavingLocation()
     }
   }
 
@@ -1327,6 +1360,7 @@ Scope {
       root.cacheLoaded = true
       root.rebuild()
       root.maybeFetch(false)
+      root.finishSavingLocation()
     }
   }
 
@@ -1549,6 +1583,7 @@ Scope {
   Process {
     id: locationSaveProc
     onExited: function(exitCode) {
+      root.locationSaveCode = exitCode
       if (exitCode !== 0) console.warn("nordic-weather: omarchy-weather-location failed (" + exitCode + ")")
     }
     // Also when it fails to start, which signals nothing else.
@@ -1556,15 +1591,31 @@ Scope {
   }
 
   // A read from before the save's end is out of date; the file is read
-  // after a settle, as its change may still be on its way.
+  // after a settle, as its change may still be on its way. A save that
+  // failed (or never started) leaves the setting as the file still holds
+  // it: the one from before the pick comes back, with no lookup to replace
+  // the place shown when that was automatic, and the picker says so.
   function locationSaveEnded() {
     locationSaving = false
     locationEpoch++
+    if (locationSaveCode === 0 && prePick !== null)
+      prePick = { configured: locationSavePlace, setting: "fixed", location: locationSavePlace }
     if (pendingLocationSave !== null) {
       const next = pendingLocationSave
       pendingLocationSave = null
-      persistLocation(next)
+      persistLocation(next.args, next.place)
       return
+    }
+    const before = prePick
+    prePick = null
+    if (locationSaveCode === 0) {
+      finishSavingLocation()
+    } else if (before) {
+      configuredLocation = before.configured
+      locationSetting = before.setting
+      setLocationIfChanged(before.location)
+      savingLocation = false
+      locationSaveFailed = true
     }
     locationSettle.restart()
   }

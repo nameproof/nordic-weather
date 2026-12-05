@@ -14,6 +14,9 @@ Scope {
   property var savedSet: null
   property var seenKeys: []
   property var downloadChecks: []
+  property int fetchAsks: 0
+  property int fetchAsksBefore: 0
+  property int refetchStep: 0
   // Index times are offsets from here (set by service.test.js, which also
   // names the tile files), so the newest observation is recent: older radar
   // isn't shown (Model.radarUsable).
@@ -24,7 +27,7 @@ Scope {
   Weather.Service {
     id: service
     location: ({ name: "Test", latitude: 57.93, longitude: 12.53 })
-    function maybeFetch(force) {}
+    function maybeFetch(force) { test.fetchAsks++ }
     function yrIndexDue(kind, now) { return false }
     // Records whether the frames at hand are the key's own when downloads
     // are checked (no downloads run in the test).
@@ -167,8 +170,19 @@ Scope {
 
   function step() {
     if (Date.now() - started > 15000) throw new Error("timeout at stage " + stage)
-    if (stage === 0 && service.cacheLoaded && service.cacheReady) {
+    if (stage === 0 && refetchStep === 0 && service.cacheLoaded && service.cacheReady && service.warnStoreLoaded) {
       securityChecks()
+      refetchStep = 1
+    } else if (stage === 0 && refetchStep === 1 && new Date().getSeconds() < 58) {
+      // A response for a place no longer shown asks for the current one
+      // (after the checks' own asks are done, and clear of the minute tick,
+      // which asks too; checked once it has returned).
+      fetchAsksBefore = fetchAsks
+      service.handleResponse("forecast", service.requestUrls().forecast + "&other", "HTTP/2 503\r\n\r\n")
+      refetchStep = 2
+    } else if (stage === 0 && refetchStep === 2) {
+      check(fetchAsks > fetchAsksBefore, "a response for another place asks for the current one")
+      service.failures = ({})
       service.cache = { prefs: { mapStep: 1 } }
       viewer(true)
       service.yrPending = loop("first", [0, 300000, 600000])

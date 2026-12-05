@@ -207,6 +207,7 @@ Panel {
   property bool editingLocation: false
   property int suggestionIndex: 0
   readonly property bool savingLocation: service ? service.savingLocation : false
+  readonly property bool locationSaveFailed: service ? service.locationSaveFailed : false
   readonly property var locationSuggestions: service ? service.locationSuggestions : []
   readonly property bool geocodeSearched: service ? service.geocodeSearched : false
   onLocationSuggestionsChanged: if (!showingFavorites) suggestionIndex = 0
@@ -260,7 +261,9 @@ Panel {
     pickSuggestion(Model.locationCommit(searchText, locationSuggestions, suggestionIndex))
   }
 
+  // A search still waiting to start would end the pick's saving state.
   function pickSuggestion(suggestion) {
+    geocodeDebounce.stop()
     if (service) service.pickSuggestion(suggestion)
   }
 
@@ -1295,9 +1298,19 @@ Panel {
           Column {
             id: searchDropdown
             visible: root.editingLocation && !root.savingLocation
-              && (root.dropdownRows.length > 0 || (!root.showingFavorites && root.geocodeSearched))
+              && (root.dropdownRows.length > 0 || (!root.showingFavorites && root.geocodeSearched) || root.locationSaveFailed)
             width: parent.width
             spacing: 0
+
+            Text {
+              visible: root.locationSaveFailed
+              leftPadding: Style.space(16)
+              textFormat: Text.PlainText
+              text: root.t.locationSaveFailed
+              color: Commons.Color.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
 
             Repeater {
               model: ScriptModel { values: root.dropdownRows; objectProp: "key" }
