@@ -91,6 +91,8 @@ test("dev-sync refuses a plugin path that is a file", { skip }, () => {
 
 test("dev-sync syncs into a real plugin folder", { skip }, () => {
   const s = setup()
+  fs.mkdirSync(path.join(s.src, ".claude"), { recursive: true })
+  fs.writeFileSync(path.join(s.src, ".claude", "settings.local.json"), "{}")
   fs.mkdirSync(path.join(s.dest, ".git"), { recursive: true })
   fs.writeFileSync(path.join(s.dest, ".git", "HEAD"), "ref: refs/heads/main")
   fs.writeFileSync(path.join(s.dest, "stale.qml"), "old")
@@ -99,6 +101,8 @@ test("dev-sync syncs into a real plugin folder", { skip }, () => {
   assert.equal(fs.readFileSync(path.join(s.dest, "manifest.json"), "utf8"),
                fs.readFileSync(path.join(s.src, "manifest.json"), "utf8"))
   assert.ok(!fs.existsSync(path.join(s.dest, "stale.qml")))  // removed: not in the repo
+  assert.ok(!fs.existsSync(path.join(s.dest, ".claude")))    // excluded: dev/agent files
+  assert.ok(!fs.existsSync(path.join(s.dest, "tests")))      // excluded: test suite
   assert.ok(fs.existsSync(path.join(s.dest, ".git", "HEAD")))  // kept: a git-managed install's own
   assert.deepEqual(s.calls(), ["build-shaders ", "omarchy-plugin-validate " + s.dest, "omarchy restart shell"])
   // Unchanged code: no restart, just a rescan.

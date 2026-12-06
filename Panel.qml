@@ -38,13 +38,6 @@ Panel {
 
   // ---------------------------------------------------------------- lifecycle
 
-  function open() {
-    openedFromHotkey = false
-    setCenterHoverRevealSuppressed(false)
-    root.controller.show()
-    root.panelOpened()
-  }
-
   function openFromHotkey() {
     openedFromHotkey = true
     root.controller.show()
@@ -751,6 +744,7 @@ Panel {
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
 
                 Text {
+                  id: placePin
                   text: "\uf041"  // nf-fa-map_marker
                   color: root.dim
                   font.family: root.fontFamily
@@ -758,8 +752,10 @@ Panel {
                   anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
+                  width: Math.min(implicitWidth, Math.max(0, placeRow.width - placePin.implicitWidth - placeName.spacing))
                   textFormat: Text.PlainText
                   text: root.location.name.toUpperCase()
+                  elide: Text.ElideRight
                   color: root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -1004,7 +1000,7 @@ Panel {
                           } else if (event.key === Qt.Key_Delete && root.showingFavorites) {
                             const row = root.dropdownRows[root.suggestionIndex]
                             if (row && root.service) root.service.removeFavorite(row.placeKey)
-                            root.suggestionIndex = Math.max(0, Math.min(root.suggestionIndex, root.dropdownRows.length - 2))
+                            root.suggestionIndex = Math.max(0, Math.min(root.suggestionIndex, root.dropdownRows.length - 1))
                             event.accepted = true
                           } else if (event.key === Qt.Key_Up) {
                             if (root.suggestionIndex > 0) root.suggestionIndex--
@@ -1043,9 +1039,9 @@ Panel {
                   color: root.dim
                   font.pixelSize: Style.font.bodySmall
                   RotationAnimator on rotation {
-                    running: root.savingLocation
+                    running: root.savingLocation && !Style.reduceMotion
                     from: 0; to: 360
-                    duration: 800
+                    duration: Style.duration(800)
                     loops: Animation.Infinite
                   }
                 }
@@ -1200,108 +1196,116 @@ Panel {
               anchors.verticalCenter: heroMain.verticalCenter
               visible: root.view.ready
               readonly property real available: hero.width - root.skyGlyphRoom - (heroMain.x + heroMain.width) - Style.space(16)
-              readonly property real columnsWidth: {
-                var sum = 0
-                for (let i = 0; i < children.length; i++) sum += children[i].implicitWidth
-                return sum
-              }
+              readonly property real columnsWidth: windStat.implicitWidth + humidityStat.implicitWidth + pressureStat.implicitWidth
               spacing: Math.max(Style.space(10), Math.min(Style.space(14), Math.floor((available - columnsWidth) / 2)))
 
-              Repeater {
-                model: root.view.current ? [
-                  { label: root.t.wind, value: root.view.current.wind.speed === null ? "—"
-                      : root.view.current.wind.speed + " m/s " + root.view.current.wind.arrow,
-                    sub: root.view.current.wind.gust === null ? "" : root.t.gust + " " + root.view.current.wind.gust },
-                  { label: root.t.humidity, value: root.view.current.humidity === null ? "—" : root.view.current.humidity + "%", sub: "" },
-                  { label: root.t.pressure, value: root.view.current.pressure === null ? "—"
-                      : root.view.current.pressure.value + " hPa " + root.view.current.pressure.arrow,
-                    sub: "", bar: root.view.current.pressure }
-                ] : []
+              component StatColumn: Column {
+                required property string label
+                required property string value
+                property string sub: ""
+                spacing: Style.space(2)
 
-                Column {
-                  id: statColumn
-                  required property var modelData
-                  spacing: Style.space(2)
+                Text {
+                  textFormat: Text.PlainText
+                  text: parent.label.toUpperCase()
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.letterSpacing: 1
+                }
+                Text {
+                  textFormat: Text.PlainText
+                  text: parent.value
+                  color: root.fg
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.body
+                }
+                Text {
+                  textFormat: Text.PlainText
+                  visible: parent.sub !== ""
+                  text: parent.sub
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                }
+              }
 
-                  Text {
-                    textFormat: Text.PlainText
-                    text: statColumn.modelData.label.toUpperCase()
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                    font.letterSpacing: 1
-                  }
-                  Text {
-                    textFormat: Text.PlainText
-                    text: statColumn.modelData.value
-                    color: root.fg
+              StatColumn {
+                id: windStat
+                label: root.t.wind
+                value: !root.view.current || root.view.current.wind.speed === null ? "—"
+                  : root.view.current.wind.speed + " m/s " + root.view.current.wind.arrow
+                sub: !root.view.current || root.view.current.wind.gust === null ? ""
+                  : root.t.gust + " " + root.view.current.wind.gust
+              }
+
+              StatColumn {
+                id: humidityStat
+                label: root.t.humidity
+                value: !root.view.current || root.view.current.humidity === null ? "—"
+                  : root.view.current.humidity + "%"
+              }
+
+              StatColumn {
+                id: pressureStat
+                label: root.t.pressure
+                value: !root.view.current || root.view.current.pressure === null ? "—"
+                  : root.view.current.pressure.value + " hPa " + root.view.current.pressure.arrow
+
+                // Low, normal and high as three segments, the one the
+                // pressure is in lit, with a notch at the value; the greys
+                // of the day list's range bars, the track a little stronger
+                // on the lighter hero. As wide as the widest value, so it
+                // holds still as the number changes.
+                Item {
+                  id: pressureBar
+                  readonly property var pressure: root.view.current ? root.view.current.pressure : null
+                  readonly property int gap: Style.space(2)
+                  readonly property int lowEnd: Math.round(pressure ? pressure.edges[0] * width : 0)
+                  readonly property int highStart: Math.round(pressure ? pressure.edges[1] * width : 0)
+                  visible: !!pressure
+                  width: Math.ceil(pressureWidest.advanceWidth)
+                  height: Math.ceil(captionMetrics.height)
+
+                  TextMetrics {
+                    id: pressureWidest
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.body
+                    text: "0000 hPa \u2192"
                   }
-                  Text {
-                    textFormat: Text.PlainText
-                    visible: statColumn.modelData.sub !== ""
-                    text: statColumn.modelData.sub
-                    color: root.dim
+                  FontMetrics {
+                    id: captionMetrics
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
                   }
 
-                  // Low, normal and high as three segments, the one the
-                  // pressure is in lit, with a notch at the value; the greys
-                  // of the day list's range bars, the track a little stronger
-                  // on the lighter hero. As wide as the widest value, so it
-                  // holds still as the number changes.
-                  Item {
-                    id: pressureBar
-                    readonly property var pressure: statColumn.modelData.bar || null
-                    readonly property int gap: Style.space(2)
-                    readonly property int lowEnd: Math.round(pressure ? pressure.edges[0] * width : 0)
-                    readonly property int highStart: Math.round(pressure ? pressure.edges[1] * width : 0)
-                    visible: !!pressure
-                    width: Math.ceil(pressureWidest.advanceWidth)
-                    height: Math.ceil(captionMetrics.height)
-
-                    TextMetrics {
-                      id: pressureWidest
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.body
-                      text: "0000 hPa \u2192"
-                    }
-                    FontMetrics {
-                      id: captionMetrics
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                    }
-
-                    Repeater {
-                      model: pressureBar.pressure ? [
-                        [0, pressureBar.lowEnd - pressureBar.gap / 2],
-                        [pressureBar.lowEnd + pressureBar.gap / 2, pressureBar.highStart - pressureBar.gap / 2],
-                        [pressureBar.highStart + pressureBar.gap / 2, pressureBar.width]
-                      ] : []
-                      Rectangle {
-                        required property var modelData
-                        required property int index
-                        x: Math.round(modelData[0])
-                        width: Math.round(modelData[1]) - x
-                        height: Style.space(3)
-                        radius: height / 2
-                        y: Math.round((pressureBar.height - height) / 2)
-                        color: root.fg
-                        opacity: pressureBar.pressure && index === pressureBar.pressure.zone ? 0.6 : 0.14
-                      }
-                    }
+                  Repeater {
+                    model: pressureBar.pressure ? [
+                      [0, pressureBar.lowEnd - pressureBar.gap / 2],
+                      [pressureBar.lowEnd + pressureBar.gap / 2, pressureBar.highStart - pressureBar.gap / 2],
+                      [pressureBar.highStart + pressureBar.gap / 2, pressureBar.width]
+                    ] : []
                     Rectangle {
-                      visible: !!pressureBar.pressure
-                      width: Style.space(2)
-                      height: Style.space(8)
-                      radius: width / 2
-                      x: pressureBar.pressure ? Math.max(0, Math.min(pressureBar.width - width,
-                        Math.round(pressureBar.pressure.mark * pressureBar.width - width / 2))) : 0
-                      anchors.verticalCenter: parent.verticalCenter
+                      required property var modelData
+                      required property int index
+                      x: Math.round(modelData[0])
+                      width: Math.round(modelData[1]) - x
+                      height: Style.space(3)
+                      radius: height / 2
+                      y: Math.round((pressureBar.height - height) / 2)
                       color: root.fg
+                      opacity: pressureBar.pressure && index === pressureBar.pressure.zone ? 0.6 : 0.14
                     }
+                  }
+                  Rectangle {
+                    visible: !!pressureBar.pressure
+                    width: Style.space(2)
+                    height: Style.space(8)
+                    radius: width / 2
+                    x: pressureBar.pressure ? Math.max(0, Math.min(pressureBar.width - width,
+                      Math.round(pressureBar.pressure.mark * pressureBar.width - width / 2))) : 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: root.fg
                   }
                 }
               }
@@ -1346,10 +1350,14 @@ Panel {
                   id: suggestionRow
                   anchors.left: parent.left
                   anchors.leftMargin: Style.space(16)
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(40)
                   anchors.verticalCenter: parent.verticalCenter
                   spacing: Style.space(8)
+                  readonly property real avail: Math.max(0, width - (favStar.visible ? favStar.implicitWidth + spacing : 0))
 
                   Text {
+                    id: favStar
                     visible: dropdownRow.favorite
                     anchors.verticalCenter: parent.verticalCenter
                     text: "\uf005"  // nf-fa-star
@@ -1358,17 +1366,23 @@ Panel {
                     font.pixelSize: Style.font.bodySmall
                   }
                   Text {
+                    id: suggestionName
+                    width: Math.min(implicitWidth, suggestionRow.avail)
                     textFormat: Text.PlainText
                     text: dropdownRow.modelData.name
+                    elide: Text.ElideRight
                     color: dropdownRow.current ? root.dim
                       : dropdownRow.index === root.suggestionIndex ? Style.hoverStateColor(root.fg, Commons.Color.accent) : root.fg
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.body
                   }
                   Text {
+                    readonly property real room: Math.max(0, suggestionRow.avail - suggestionName.width - suggestionRow.spacing)
                     textFormat: Text.PlainText
-                    visible: text !== ""
+                    visible: text !== "" && room > Style.space(24)
+                    width: Math.min(implicitWidth, room)
                     text: dropdownRow.modelData.description
+                    elide: Text.ElideRight
                     color: root.dim
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.bodySmall
@@ -1396,7 +1410,10 @@ Panel {
                   height: parent.height
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
-                  onClicked: root.service.removeFavorite(dropdownRow.modelData.placeKey)
+                  onClicked: {
+                    if (root.service) root.service.removeFavorite(dropdownRow.modelData.placeKey)
+                    root.suggestionIndex = Math.max(0, Math.min(root.suggestionIndex, root.dropdownRows.length - 1))
+                  }
 
                   Text {
                     anchors.centerIn: parent
@@ -1421,7 +1438,7 @@ Panel {
                   height: parent.height
                   hoverEnabled: true
                   cursorShape: starred || canAdd ? Qt.PointingHandCursor : Qt.ArrowCursor
-                  onClicked: if (starred || canAdd) root.service.toggleFavorite(dropdownRow.modelData)
+                  onClicked: if ((starred || canAdd) && root.service) root.service.toggleFavorite(dropdownRow.modelData)
 
                   Text {
                     anchors.centerIn: parent
@@ -1930,8 +1947,9 @@ Panel {
                     opacity: 0.08
                   }
                   Rectangle {
-                    x: (dayRow.modelData.min - dayRow.rangeScale.min) / dayRow.span * rangeTrack.width
-                    width: Math.max(height, (dayRow.modelData.max - dayRow.modelData.min) / dayRow.span * rangeTrack.width)
+                    readonly property real rawX: (dayRow.modelData.min - dayRow.rangeScale.min) / dayRow.span * rangeTrack.width
+                    width: Math.min(rangeTrack.width, Math.max(height, (dayRow.modelData.max - dayRow.modelData.min) / dayRow.span * rangeTrack.width))
+                    x: Math.max(0, Math.min(rangeTrack.width - width, rawX))
                     height: parent.height
                     radius: height / 2
                     color: root.fg
@@ -2041,14 +2059,12 @@ Panel {
 
         readonly property real mapScale: Math.min(root.radarFitScale, width / root.radarMapWidth)
 
-        Rectangle {
+        Item {
           id: radarBox
+          readonly property real radius: Style.cornerRadius
+          readonly property real innerCorner: Math.max(0, radius - 1)
           width: Math.round(root.radarMapWidth * radarPane.mapScale) + 2
           height: Math.round(root.radarMapHeight * radarPane.mapScale) + 2
-          radius: Style.cornerRadius
-          color: "transparent"
-          border.width: 1
-          border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.2)
           clip: true
 
           // Base map and radar frames, each recoloured by a shader.
@@ -2058,6 +2074,53 @@ Panel {
             anchors.margins: 1
             active: root.yrRadarActive
             sourceComponent: yrMapComponent
+          }
+
+          // Rounded map corners: Qt Quick clips to a bounding box, not a
+          // radius, so mask the four corners in the popup background when
+          // Hyprland rounding is non-zero, then draw the rounded border over.
+          Repeater {
+            model: radarBox.innerCorner > 0 ? [
+              { right: false, bottom: false },
+              { right: true, bottom: false },
+              { right: false, bottom: true },
+              { right: true, bottom: true }
+            ] : []
+            Shape {
+              id: mapCornerShape
+              required property var modelData
+              x: modelData.right ? radarBox.width - 1 - radarBox.innerCorner : 1
+              y: modelData.bottom ? radarBox.height - 1 - radarBox.innerCorner : 1
+              width: radarBox.innerCorner
+              height: radarBox.innerCorner
+              preferredRendererType: Shape.CurveRenderer
+              transform: Scale {
+                origin.x: radarBox.innerCorner / 2
+                origin.y: radarBox.innerCorner / 2
+                xScale: mapCornerShape.modelData.right ? -1 : 1
+                yScale: mapCornerShape.modelData.bottom ? -1 : 1
+              }
+              ShapePath {
+                fillColor: root.mapLand
+                strokeColor: "transparent"
+                startX: 0; startY: 0
+                PathLine { x: radarBox.innerCorner; y: 0 }
+                PathArc {
+                  x: 0; y: radarBox.innerCorner
+                  radiusX: radarBox.innerCorner; radiusY: radarBox.innerCorner
+                  direction: PathArc.Counterclockwise
+                }
+                PathLine { x: 0; y: 0 }
+              }
+            }
+          }
+
+          Rectangle {
+            anchors.fill: parent
+            radius: radarBox.radius
+            color: "transparent"
+            border.width: 1
+            border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.2)
           }
 
           // The map needs a place to centre on.
@@ -2269,14 +2332,19 @@ Panel {
             readonly property color edge: "#0b0d14"
             // 0 → 1 while new bolts flare; 1 at rest.
             property real flash: 1
+            property bool flashesPainted: false
             onBoltsChanged: {
-              if (bolts.fresh.length) flashAnim.restart()
+              var hasFresh = bolts.fresh.length > 0
+              if (hasFresh) flashAnim.restart()
               else { flashAnim.stop(); flash = 1 }
               trail.requestPaint()
-              flashes.requestPaint()
+              if (hasFresh || flashesPainted) {
+                flashesPainted = hasFresh
+                flashes.requestPaint()
+              }
             }
-            onFlashChanged: flashes.requestPaint()
-            NumberAnimation { id: flashAnim; target: lightning; property: "flash"; from: 0; to: 1; duration: 220 }
+            onFlashChanged: if (bolts.fresh.length > 0) flashes.requestPaint()
+            NumberAnimation { id: flashAnim; target: lightning; property: "flash"; from: 0; to: 1; duration: Style.duration(220) }
 
             function traceLine(ctx, p, pts) {
               ctx.moveTo(p.x + pts[0][0], p.y + pts[0][1])
@@ -2477,13 +2545,32 @@ Panel {
             }
           }
 
+          // Accumulate wheel deltas so touchpad / high-res scrolling steps
+          // once per 120 units instead of slamming across every zoom level.
+          property int wheelAccum: 0
+          Timer {
+            id: wheelReset
+            interval: 250
+            onTriggered: yrMap.wheelAccum = 0
+          }
+          function handleMapWheel(wheel) {
+            var dy = wheel.angleDelta.y
+            if (dy === 0) return
+            if ((wheelAccum > 0 && dy < 0) || (wheelAccum < 0 && dy > 0)) wheelAccum = 0
+            wheelAccum += dy
+            wheelReset.restart()
+            var steps = Math.trunc(wheelAccum / 120)
+            if (steps !== 0) {
+              wheelAccum -= steps * 120
+              root.zoomMap(steps > 0 ? 1 : -1)
+            }
+          }
+
           MouseArea {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
             onClicked: root.togglePause()
-            onWheel: function(wheel) {
-              if (wheel.angleDelta.y !== 0) root.zoomMap(wheel.angleDelta.y > 0 ? 1 : -1)
-            }
+            onWheel: function(wheel) { yrMap.handleMapWheel(wheel) }
           }
 
           // Time ruler: one tick per frame, tallest at "now" and shorter
@@ -2511,7 +2598,7 @@ Panel {
             readonly property int hoverIndex: rulerArea.pressed ? current : indexAt(rulerArea.mouseX)
             // Hovering or scrubbing makes the ruler taller.
             property real grow: active ? 1.5 : 1
-            Behavior on grow { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            Behavior on grow { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
 
             function indexAt(x) {
               return step > 0 ? Math.max(0, Math.min(count - 1, Math.round((x - pad) / step))) : 0
@@ -2580,9 +2667,7 @@ Panel {
               onPressed: function(mouse) { root.seekFrame(ruler.indexAt(mouse.x)) }
               onPositionChanged: function(mouse) { if (pressed) root.seekFrame(ruler.indexAt(mouse.x)) }
               // Zooming with the wheel works over the ruler too.
-              onWheel: function(wheel) {
-                if (wheel.angleDelta.y !== 0) root.zoomMap(wheel.angleDelta.y > 0 ? 1 : -1)
-              }
+              onWheel: function(wheel) { yrMap.handleMapWheel(wheel) }
             }
           }
 
