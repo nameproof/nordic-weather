@@ -306,6 +306,15 @@ Scope {
       service.radarImagesFailed([])
       check(service.yrRepairCount === 3, "repairs are bounded per radar")
       check(service.yrRadarFailed && !service.yrShownValid, "a radar that keeps failing is dropped")
+      check(service.yrRadarUnavailable, "failed radar reports unavailable")
+      service.yrRadarFailed = false
+      service.yrRetryCount = 2
+      viewer(false)
+      viewer(true)
+      check(service.yrRetryCount === 0, "reopening radar resets retry backoff")
+      service.cache = Object.assign({}, service.cache, { yrObs: undefined })
+      service.backoffUntil = Object.assign({}, service.backoffUntil, { yr: Date.now() + 600000 })
+      check(service.yrRadarUnavailable, "throttled radar without usable index reports unavailable")
       console.log("RADAR_SERVICE_PASS")
       Qt.quit()
     }

@@ -285,6 +285,7 @@ Scope {
     var entry = entryFor(kind)
     var lastModified = entry && entry.key === url ? entry.lastModified : ""
     proc.url = url
+    proc.answered = false
     proc.command = Model.curlCommand(url, lastModified, kind === "forecast" ? 15 : 10, userAgent)
     proc.running = true
   }
@@ -500,6 +501,7 @@ Scope {
     var stored = warnStore[warnProvider(kind)]
     var same = kind !== "warnFmiAtom" && stored && stored.key === url
     proc.url = url
+    proc.answered = false
     proc.command = Model.curlCommand(url, same ? stored.lastModified : "", kind === "warnFmiAtom" ? 30 : 10,
                                      userAgent, same ? stored.etag : "")
     proc.running = true
@@ -808,7 +810,10 @@ Scope {
   // The radar side panel: yr.no's radar frames on our own base map. Only
   // downloaded and animated while some panel shows it.
   readonly property bool yrRadarActive: radarViewer !== null && hasLocation && cacheReady
-  onYrRadarActiveChanged: if (yrRadarActive) {
+  onYrRadarActiveChanged: {
+    yrRetry.stop()
+    yrRetryCount = 0
+    if (!yrRadarActive) return
     yrPlayhead = { frame: 0, tick: yrPlayhead.tick }
     yrPaused = false
     var now = Date.now()
@@ -843,6 +848,13 @@ Scope {
   property double yrClockMs: Date.now()
   readonly property bool yrRadarUsable: Model.radarUsable(yrIndex, yrClockMs, yrAwaiting.yrObs || yrAwaiting.yrNow,
                                                             cache.yrObs ? cache.yrObs.fetchedMs : NaN)
+  // True when the radar can't load right now (repairs gave up, yr.no is
+  // failing or throttling, or repeated tile downloads failed), so the map
+  // shows an unavailable message instead of spinning "Loading radar…".
+  readonly property bool yrRadarUnavailable: yrRadarFailed
+    || (!yrRadarUsable && !yrAwaiting.yrObs && !yrAwaiting.yrNow && !yrObsProc.running && !yrNowProc.running
+        && (!!failures.yrObs || yrClockMs < backoffUntil.yr))
+    || (!yrShownValid && !yrRadarProc.running && !yrFramesProc.running && yrRetryCount >= 3)
   onYrRadarUsableChanged: if (!yrRadarUsable) dropYrLoops()
 
   // Also forgets what was assembled, so the loops are built again from
@@ -1080,6 +1092,7 @@ Scope {
                  nowIndex: yrRadar.nowIndex, viewKey: yrViewKey, key: key }
     yrFramesProc.key = key
     yrFramesProc.loop = loop
+    yrFramesProc.answered = false
     yrFramesProc.command = Model.frameComposeCommand(tilesDir, yrMapWidth, yrMapHeight, rv.px,
       Model.frameComposeSpecs(yrRadarTiles, yrRadar.frames.slice(0, ready), yrViewKey,
                               yrRadar.frames[Model.radarCoverageIndex(loop)]))
@@ -1094,6 +1107,7 @@ Scope {
       const to = Math.min(yrRadar.frames.length, from + yrBatchFrames)
       yrRadarProc.key = yrRadarKey
       yrRadarProc.upTo = to
+      yrRadarProc.answered = false
       yrRadarProc.command = Model.tileDownloadCommand(tilesDir, Model.radarDownloads(yrRadarTiles, yrRadar.frames.slice(from, to)), userAgent)
     } else {
       maybeComposeYrFrames()
@@ -1484,9 +1498,20 @@ Scope {
     id: fetchProc
     property string kind: ""
     property string url: ""
+    property bool answered: false
+    // Also when it fails to start, which signals nothing else.
+    onRunningChanged: if (!running) Qt.callLater(fetchProc.checkFailedStart)
+    function checkFailedStart() {
+      if (running || answered || url === "") return
+      answered = true
+      root.handleResponse(fetchProc.kind, fetchProc.url, "")
+    }
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: root.handleResponse(fetchProc.kind, fetchProc.url, text)
+      onStreamFinished: {
+        fetchProc.answered = true
+        root.handleResponse(fetchProc.kind, fetchProc.url, text)
+      }
     }
     stderr: StdioCollector {
       waitForEnd: true
@@ -1508,16 +1533,27 @@ Scope {
 
   // Both scripts print two numbers (see Model.tileDownloadCommand and
   // Model.frameComposeCommand). The next step starts once the process has
-  // exited: its output can end while it still counts as running.
+  // exited: its output can end while it still counts as running. A failed
+  // start signals nothing else, so it reports failure before going idle.
   component TileProcess: Process {
     id: tileProc
     property string key: ""
+    property bool answered: false
     signal finished(string key, bool ok, int first, int second)
     signal idle()
-    onRunningChanged: if (!running) Qt.callLater(tileProc.idle)
+    onRunningChanged: if (!running) Qt.callLater(tileProc.settle)
+    function settle() {
+      if (running) return
+      if (!answered && key !== "") {
+        answered = true
+        finished(key, false, 0, 0)
+      }
+      idle()
+    }
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        tileProc.answered = true
         var n = text.trim().split(/\s+/)
         tileProc.finished(tileProc.key, n.length === 2, parseInt(n[0], 10) || 0, parseInt(n[1], 10) || 0)
       }
@@ -1530,8 +1566,10 @@ Scope {
     onFinished: (key, ok, fetched, missing) => {
       console.log("nordic-weather: yr radar tiles, " + fetched + " fetched" + (missing ? ", " + missing + " missing" : ""))
       if (!ok || missing > 0) {
-        root.yrRetryCount++
-        yrRetry.restart()
+        if (key === root.yrRadarKey) {
+          root.yrRetryCount++
+          yrRetry.restart()
+        }
       } else {
         Qt.callLater(root.maybeComposeYrFrames)
         root.yrRadarDoneCount = key === root.yrRadarDoneKey ? Math.max(root.yrRadarDoneCount, upTo) : upTo

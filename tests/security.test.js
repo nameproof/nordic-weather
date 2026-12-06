@@ -193,12 +193,15 @@ test("ImageMagick rejects disguised formats and oversized PNG tiles", {
       '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="red"/></svg>')
     execFileSync("magick", ["-size", "257x256", "xc:red", path.join(tiles, "r_wide.png")])
     execFileSync("magick", ["-size", "256x257", "xc:red", path.join(tiles, "r_tall.png")])
+    execFileSync("magick", ["-size", "256x256", "xc:blue", path.join(tiles, "r_good.png")])
     for (const kind of ["ps", "svg", "wide", "tall"]) {
-      const r = execute(M.frameComposeCommand(tiles, 659, 761, 512, ["f_" + kind + ".png|r_" + kind + ".png:0:0"]))
+      const r = execute(M.frameComposeCommand(tiles, 659, 761, 512, ["f_" + kind + ".png|r_good.png:0:0|r_" + kind + ".png:256:0"]))
       assert.equal(r.status, 0, r.stderr)
       assert.equal(r.stdout.trim(), "1 0", kind)
       assert.ok(!fs.existsSync(path.join(tiles, "f_" + kind + ".png")), kind)
+      assert.ok(!fs.existsSync(path.join(tiles, "r_" + kind + ".png")), kind + " bad tile removed")
     }
+    assert.ok(fs.existsSync(path.join(tiles, "r_good.png")), "valid tile kept")
     assert.ok(!fs.readdirSync(tiles).some((name) => name.startsWith(".nw-")))
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })

@@ -173,8 +173,10 @@ Panel {
   readonly property int yrFrame: service ? service.yrFrame : 0
   readonly property bool yrPaused: service ? service.yrPaused : false
   readonly property bool yrPlaying: service ? service.yrPlaying : false
-  // The radar's wait message says "No connection" while offline.
+  // The radar's wait message says "No connection" while offline, or
+  // "Radar unavailable" when yr.no is failing/throttling or repairs gave up.
   readonly property bool offline: service ? service.offline : false
+  readonly property bool yrRadarUnavailable: service ? service.yrRadarUnavailable : false
   readonly property int yrPlayLimit: service ? service.yrPlayLimit : 0
 
   readonly property var yrImageLoop: service ? service.yrImageLoop : null
@@ -2455,7 +2457,9 @@ Panel {
               id: waitText
               anchors.centerIn: parent
               textFormat: Text.PlainText
-              text: root.offline ? root.t.radarOffline : root.t.radarLoading
+              text: root.offline ? root.t.radarOffline
+                : root.yrRadarUnavailable ? root.t.nowcastUnavailable
+                : root.t.radarLoading
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
