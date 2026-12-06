@@ -173,6 +173,8 @@ Panel {
   readonly property int yrFrame: service ? service.yrFrame : 0
   readonly property bool yrPaused: service ? service.yrPaused : false
   readonly property bool yrPlaying: service ? service.yrPlaying : false
+  // The radar's wait message says "No connection" while offline.
+  readonly property bool offline: service ? service.offline : false
   readonly property int yrPlayLimit: service ? service.yrPlayLimit : 0
 
   readonly property var yrImageLoop: service ? service.yrImageLoop : null
@@ -2060,8 +2062,8 @@ Panel {
         }
 
         // Under the ruler's stamped ticks: how far they are from now. On the
-        // right, a status: loading, or paused. The exact time of any frame
-        // shows while hovering the ruler.
+        // right, a status: paused, or a late radar. The exact time of any
+        // frame shows while hovering the ruler.
         Item {
           id: stampRow
           width: radarBox.width
@@ -2123,10 +2125,9 @@ Panel {
             Text {
               id: radarStatus
               textFormat: Text.PlainText
-              // While a zoom level's first frames are still downloading (a
-              // first visit fetches several hundred tiles), or paused; while
-              // playing, when yr.no's radar runs late ("Radar från 13:15").
-              text: !root.yrPlaying ? root.t.radarLoading : root.yrPaused ? "\uf04c"  // nf-fa-pause
+              // Paused, or else when yr.no's radar runs late ("Radar från
+              // 13:15"). Loading shows on the map.
+              text: root.yrPlaying && root.yrPaused ? "\uf04c"  // nf-fa-pause
                 : Model.radarDelayNote(root.service ? root.service.yrNowMs : 0, root.service ? root.service.yrClockMs : 0, root.lang)
               // The pause sign in the brightest text colour, so it's noticed.
               color: root.yrPlaying && root.yrPaused ? root.fg : root.faint
@@ -2362,6 +2363,7 @@ Panel {
           // The chosen place: centred when possible, but views stay inside
           // the radar coverage, so near its edge the marker moves off-centre.
           Item {
+            id: placeMarker
             readonly property real mx: root.mapViewState ? root.mapViewState.markerX : -100
             readonly property real my: root.mapViewState ? root.mapViewState.markerY : -100
             visible: mx >= 0 && mx <= yrMap.width && my >= 0 && my <= yrMap.height
@@ -2400,6 +2402,64 @@ Panel {
               style: Text.Outline
               styleColor: root.mapLand
               font: capInk.font
+            }
+          }
+
+          // While no rain is drawn yet (a first visit to a zoom level
+          // fetches several hundred tiles, then decodes them), or can't be
+          // for want of a connection: a message, once the wait has lasted
+          // 800 ms, so opens that draw sooner show nothing, and then for at
+          // least 300 ms. In the middle, like the map's other messages, or
+          // just below the chosen place when it is there; on a plate, as a
+          // town's name may lie under it.
+          Item {
+            id: radarWait
+            readonly property bool waiting: radarImages.current === null
+            property bool shown: false
+            onWaitingChanged: if (!waiting && !minShown.running) shown = false
+            Timer {
+              interval: 800
+              running: radarWait.waiting && !radarWait.shown
+              onTriggered: {
+                radarWait.shown = true
+                minShown.restart()
+              }
+            }
+            Timer {
+              id: minShown
+              interval: 300
+              onTriggered: if (!radarWait.waiting) radarWait.shown = false
+            }
+
+            readonly property real centreY: Math.round((yrMap.height - height) / 2)
+            // The pin and name as drawn, in the map's coordinates.
+            readonly property rect markerBox: Qt.rect(placeMarker.x + placeMarker.childrenRect.x,
+              placeMarker.y + placeMarker.childrenRect.y, placeMarker.childrenRect.width, placeMarker.childrenRect.height)
+            readonly property bool overMarker: placeMarker.visible
+              && x < markerBox.x + markerBox.width && markerBox.x < x + width
+              && centreY < markerBox.y + markerBox.height && markerBox.y < centreY + height
+            width: waitText.implicitWidth + 2 * Style.space(6)
+            height: waitText.implicitHeight + 2 * Style.space(2)
+            x: Math.round((yrMap.width - width) / 2)
+            y: overMarker ? Math.round(markerBox.y + markerBox.height) + Style.space(4) : centreY
+            opacity: shown ? 1 : 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: Style.duration(150); easing.type: Easing.OutQuad } }
+
+            Rectangle {
+              anchors.fill: parent
+              radius: Style.cornerRadius
+              color: Qt.rgba(root.mapLand.r, root.mapLand.g, root.mapLand.b, 0.85)
+            }
+            Text {
+              id: waitText
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: root.offline ? root.t.radarOffline : root.t.radarLoading
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              font.italic: true
             }
           }
 
