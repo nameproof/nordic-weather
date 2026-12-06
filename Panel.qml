@@ -2572,46 +2572,102 @@ Panel {
             }
           }
 
-          // Zoom buttons.
-          Column {
+          // Zoom buttons: + and − on one rounded plate so they read over rain
+          // and roads; a sign dims when that way can't zoom further.
+          Rectangle {
+            id: zoomControl
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: Style.space(8)
-            spacing: Style.space(4)
+            readonly property int segmentSize: Style.space(24)
+            readonly property int fillInset: Style.space(2)
+            readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1
+            readonly property real strokeWidth: Math.max(1, Math.round(Style.spaceReal(1.5) * dpr)) / dpr
+            readonly property real armLength: Math.max(2, Math.round(Style.spaceReal(3) * dpr)) / dpr
+            readonly property real glyphSize: strokeWidth + 2 * armLength
+            width: segmentSize
+            height: segmentSize * 2 + 1
+            radius: Math.min(width / 2, Math.max(Style.space(6), Style.cornerRadius))
+            color: Qt.rgba(root.mapLand.r, root.mapLand.g, root.mapLand.b, 0.85)
 
-            Repeater {
-              model: [{ label: "+", delta: 1 }, { label: "−", delta: -1 }]
+            Column {
+              anchors.fill: parent
+              spacing: 1
 
-              Rectangle {
-                id: zoomButton
-                required property var modelData
-                readonly property bool enabledStep: modelData.delta > 0
-                  ? root.mapStep < Model.MAP_ZOOM_STEPS.length - 1
-                  : root.mapStep > 0
-                width: Style.space(24)
-                height: width
-                radius: Style.cornerRadius
-                color: zoomArea.containsMouse && enabledStep ? Style.hoverFillFor(root.fg, Commons.Color.accent) : root.mapLand
-                border.width: 1
-                border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.25)
-                opacity: enabledStep ? 1 : 0.4
+              Repeater {
+                model: [{ delta: 1 }, { delta: -1 }]
 
-                Text {
-                  anchors.centerIn: parent
-                  textFormat: Text.PlainText
-                  text: zoomButton.modelData.label
-                  color: root.fg
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.title
-                }
-                MouseArea {
-                  id: zoomArea
-                  anchors.fill: parent
-                  hoverEnabled: true
-                  cursorShape: zoomButton.enabledStep ? Qt.PointingHandCursor : Qt.ArrowCursor
-                  onClicked: root.zoomMap(zoomButton.modelData.delta)
+                Item {
+                  id: zoomButton
+                  required property var modelData
+                  readonly property bool enabledStep: modelData.delta > 0
+                    ? root.mapStep < Model.MAP_ZOOM_STEPS.length - 1
+                    : root.mapStep > 0
+                  width: zoomControl.segmentSize
+                  height: zoomControl.segmentSize
+
+                  Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: zoomControl.fillInset
+                    radius: Math.max(2, zoomControl.radius - zoomControl.fillInset)
+                    color: zoomArea.pressed && zoomArea.containsMouse && zoomButton.enabledStep
+                      ? Style.pressedFillFor(root.fg, Commons.Color.accent)
+                      : zoomArea.containsMouse && zoomButton.enabledStep
+                        ? Style.hoverFillFor(root.fg, Commons.Color.accent)
+                        : "transparent"
+                  }
+
+                  // Split the vertical arm around the horizontal bar so the
+                  // crossing never double-blends when dimmed.
+                  Item {
+                    x: Math.round((parent.width - width) * zoomControl.dpr / 2) / zoomControl.dpr
+                    y: Math.round((parent.height - height) * zoomControl.dpr / 2) / zoomControl.dpr
+                    width: zoomControl.glyphSize
+                    height: zoomControl.glyphSize
+                    opacity: !zoomButton.enabledStep ? 0.22 : zoomArea.containsMouse ? 0.9 : 0.62
+
+                    Rectangle {
+                      x: 0
+                      y: zoomControl.armLength
+                      width: zoomControl.glyphSize
+                      height: zoomControl.strokeWidth
+                      color: root.fg
+                    }
+                    Rectangle {
+                      visible: zoomButton.modelData.delta > 0
+                      x: zoomControl.armLength
+                      y: 0
+                      width: zoomControl.strokeWidth
+                      height: zoomControl.armLength
+                      color: root.fg
+                    }
+                    Rectangle {
+                      visible: zoomButton.modelData.delta > 0
+                      x: zoomControl.armLength
+                      y: zoomControl.armLength + zoomControl.strokeWidth
+                      width: zoomControl.strokeWidth
+                      height: zoomControl.armLength
+                      color: root.fg
+                    }
+                  }
+
+                  MouseArea {
+                    id: zoomArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: zoomButton.enabledStep ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: if (zoomButton.enabledStep) root.zoomMap(zoomButton.modelData.delta)
+                  }
                 }
               }
+            }
+
+            Rectangle {
+              anchors.horizontalCenter: parent.horizontalCenter
+              y: zoomControl.segmentSize
+              width: parent.width - Style.space(12)
+              height: 1
+              color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.13)
             }
           }
         }
