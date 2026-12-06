@@ -2546,7 +2546,7 @@ Panel {
           }
 
           // Accumulate wheel deltas so touchpad / high-res scrolling steps
-          // once per 120 units instead of slamming across every zoom level.
+          // once per 120 units.
           property int wheelAccum: 0
           Timer {
             id: wheelReset

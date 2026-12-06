@@ -328,6 +328,33 @@ Scope {
       service.cache = Object.assign({}, service.cache, { yrObs: undefined })
       service.backoffUntil = Object.assign({}, service.backoffUntil, { yr: Date.now() + 600000 })
       check(service.yrRadarUnavailable, "throttled radar without usable index reports unavailable")
+      service.backoffUntil = Object.assign({}, service.backoffUntil, { yr: 0 })
+      // Repeated tile failures with nothing shown also report unavailable.
+      index([1200000, 1500000])
+      service.yrRetryCount = 3
+      check(service.yrRadarUnavailable, "radar reports unavailable after repeated tile failures")
+      service.yrRetryCount = 0
+      // A failed tile download for an older key must not arm retries for the current key.
+      var staleKey = service.yrRadarKey
+      var tileProc = service.radarDownloadProc
+      var atomProc = service.fmiAtomProc
+      check(!!tileProc && !!atomProc, "found internal tile and FMI Atom processes")
+      tileProc.finished("stale-other-key", false, 0, 1)
+      check(service.yrRetryCount === 0, "stale tile failure does not increment retries")
+      // Failed process starts (missing binary) clear fmiPending and arm tile retry backoff.
+      service.fmiPending = { key: Model.FMI_RSS_URL, etag: "", lastModified: "", ids: [], response: { headers: {} } }
+      atomProc.url = Model.FMI_ATOM_URL
+      atomProc.didStart = false
+      atomProc.command = ["/nonexistent-binary-nordic-weather-test"]
+      atomProc.running = true
+      tileProc.key = staleKey
+      tileProc.didStart = false
+      tileProc.command = ["/nonexistent-binary-nordic-weather-test"]
+      tileProc.running = true
+      next()
+    } else if (stage === 16 && Date.now() - since > 150) {
+      check(service.fmiPending === null, "failed FetchProcess start clears fmiPending")
+      check(service.yrRetryCount === 1, "failed TileProcess start arms retry backoff")
       console.log("RADAR_SERVICE_PASS")
       Qt.quit()
     }

@@ -285,7 +285,7 @@ Scope {
     var entry = entryFor(kind)
     var lastModified = entry && entry.key === url ? entry.lastModified : ""
     proc.url = url
-    proc.answered = false
+    proc.didStart = false
     proc.command = Model.curlCommand(url, lastModified, kind === "forecast" ? 15 : 10, userAgent)
     proc.running = true
   }
@@ -501,7 +501,7 @@ Scope {
     var stored = warnStore[warnProvider(kind)]
     var same = kind !== "warnFmiAtom" && stored && stored.key === url
     proc.url = url
-    proc.answered = false
+    proc.didStart = false
     proc.command = Model.curlCommand(url, same ? stored.lastModified : "", kind === "warnFmiAtom" ? 30 : 10,
                                      userAgent, same ? stored.etag : "")
     proc.running = true
@@ -857,7 +857,7 @@ Scope {
                                                             cache.yrObs ? cache.yrObs.fetchedMs : NaN)
   // True when the radar can't load right now (repairs gave up, yr.no is
   // failing or throttling, or repeated tile downloads failed), so the map
-  // shows an unavailable message instead of spinning "Loading radar…".
+  // shows an unavailable message.
   readonly property bool yrRadarUnavailable: yrRadarFailed
     || (!yrRadarUsable && !yrAwaiting.yrObs && !yrAwaiting.yrNow && !yrObsProc.running && !yrNowProc.running
         && (!!failures.yrObs || yrClockMs < backoffUntil.yr))
@@ -1099,7 +1099,7 @@ Scope {
                  nowIndex: yrRadar.nowIndex, viewKey: yrViewKey, key: key }
     yrFramesProc.key = key
     yrFramesProc.loop = loop
-    yrFramesProc.answered = false
+    yrFramesProc.didStart = false
     yrFramesProc.command = Model.frameComposeCommand(tilesDir, yrMapWidth, yrMapHeight, rv.px,
       Model.frameComposeSpecs(yrRadarTiles, yrRadar.frames.slice(0, ready), yrViewKey,
                               yrRadar.frames[Model.radarCoverageIndex(loop)]))
@@ -1114,7 +1114,7 @@ Scope {
       const to = Math.min(yrRadar.frames.length, from + yrBatchFrames)
       yrRadarProc.key = yrRadarKey
       yrRadarProc.upTo = to
-      yrRadarProc.answered = false
+      yrRadarProc.didStart = false
       yrRadarProc.command = Model.tileDownloadCommand(tilesDir, Model.radarDownloads(yrRadarTiles, yrRadar.frames.slice(from, to)), userAgent)
     } else {
       maybeComposeYrFrames()
@@ -1505,20 +1505,18 @@ Scope {
     id: fetchProc
     property string kind: ""
     property string url: ""
-    property bool answered: false
+    property bool didStart: false
+    onStarted: didStart = true
     // Also when it fails to start, which signals nothing else.
     onRunningChanged: if (!running) Qt.callLater(fetchProc.checkFailedStart)
     function checkFailedStart() {
-      if (running || answered || url === "") return
-      answered = true
+      if (running || didStart || url === "") return
+      didStart = true
       root.handleResponse(fetchProc.kind, fetchProc.url, "")
     }
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: {
-        fetchProc.answered = true
-        root.handleResponse(fetchProc.kind, fetchProc.url, text)
-      }
+      onStreamFinished: root.handleResponse(fetchProc.kind, fetchProc.url, text)
     }
     stderr: StdioCollector {
       waitForEnd: true
@@ -1537,6 +1535,7 @@ Scope {
   FetchProcess { id: warnMetProc; kind: "warnMet" }
   FetchProcess { id: warnFmiRssProc; kind: "warnFmiRss" }
   FetchProcess { id: warnFmiAtomProc; kind: "warnFmiAtom" }
+  readonly property var fmiAtomProc: warnFmiAtomProc
 
   // Both scripts print two numbers (see Model.tileDownloadCommand and
   // Model.frameComposeCommand). The next step starts once the process has
@@ -1545,14 +1544,15 @@ Scope {
   component TileProcess: Process {
     id: tileProc
     property string key: ""
-    property bool answered: false
+    property bool didStart: false
     signal finished(string key, bool ok, int first, int second)
     signal idle()
+    onStarted: didStart = true
     onRunningChanged: if (!running) Qt.callLater(tileProc.settle)
     function settle() {
       if (running) return
-      if (!answered && key !== "") {
-        answered = true
+      if (!didStart && key !== "") {
+        didStart = true
         finished(key, false, 0, 0)
       }
       idle()
@@ -1560,7 +1560,6 @@ Scope {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        tileProc.answered = true
         var n = text.trim().split(/\s+/)
         tileProc.finished(tileProc.key, n.length === 2, parseInt(n[0], 10) || 0, parseInt(n[1], 10) || 0)
       }
@@ -1585,6 +1584,7 @@ Scope {
     }
     onIdle: root.maybeDownloadYrTiles()
   }
+  readonly property var radarDownloadProc: yrRadarProc
 
   TileProcess {
     id: yrFramesProc
