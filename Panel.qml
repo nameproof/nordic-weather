@@ -795,7 +795,7 @@ Panel {
                     width: Style.space(210)
                     implicitHeight: locationEdit.implicitHeight + 2 * Style.spacing.inputPaddingY
                                     + Border.top(borderSpec) + Border.bottom(borderSpec)
-                    enabled: !root.savingLocation
+                    opacity: root.savingLocation ? 0.6 : 1
 
                     BorderSurface {
                       anchors.fill: parent
@@ -805,10 +805,11 @@ Panel {
                     }
                     HoverHandler {
                       id: locationHover
+                      enabled: !root.savingLocation
                       cursorShape: Qt.IBeamCursor
                     }
                     // A click on the padding focuses the field too.
-                    TapHandler { onTapped: locationEdit.forceActiveFocus() }
+                    TapHandler { enabled: !root.savingLocation; onTapped: locationEdit.forceActiveFocus() }
                     // Scrolls sideways to keep the cursor in view.
                     Flickable {
                       id: locationFlick
@@ -828,10 +829,11 @@ Panel {
                         width: Math.max(locationFlick.width, contentWidth)
                         height: locationFlick.height
                         focus: true
+                        readOnly: root.savingLocation
                         textFormat: TextEdit.PlainText
                         wrapMode: TextEdit.NoWrap
                         verticalAlignment: TextEdit.AlignVCenter
-                        selectByMouse: true
+                        selectByMouse: !root.savingLocation
                         color: root.fg
                         selectionColor: Style.selectionFillFor(root.fg, Commons.Color.accent)
                         selectedTextColor: root.fg
@@ -928,6 +930,7 @@ Panel {
                         // is clicked; held here so TextEdit never sees it.
                         MouseArea {
                           anchors.fill: parent
+                          enabled: !root.savingLocation
                           acceptedButtons: Qt.MiddleButton
                           onClicked: function(mouse) {
                             locationEdit.forceActiveFocus()
@@ -962,6 +965,17 @@ Panel {
                           searchChanged()
                         }
                         Keys.onPressed: function(event) {
+                          if (event.key === Qt.Key_Escape) {
+                            if (root.hasLocation) root.cancelEditingLocation()
+                            else root.close()
+                            event.accepted = true
+                            return
+                          }
+                          // While saving, Escape still cancels; everything else is held off.
+                          if (root.savingLocation) {
+                            event.accepted = true
+                            return
+                          }
                           // Grouping covers the step right after a tidied
                           // change or its undo; a plain undo or redo in
                           // between leaves the rest to TextEdit, one step
@@ -983,10 +997,6 @@ Panel {
                             }
                           } else if (event.matches(StandardKey.Paste)) {
                             readClipboard(false)
-                            event.accepted = true
-                          } else if (event.key === Qt.Key_Escape) {
-                            if (root.hasLocation) root.cancelEditingLocation()
-                            else root.close()
                             event.accepted = true
                           } else if (event.key === Qt.Key_Down) {
                             if (root.suggestionIndex < root.dropdownRows.length - 1) root.suggestionIndex++

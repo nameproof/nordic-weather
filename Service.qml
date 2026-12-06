@@ -559,6 +559,8 @@ Scope {
     var response = Model.parseHttpResponse(raw)
     var provider = warnProvider(kind)
     console.log("nordic-weather: " + kind + " HTTP " + (response.status || "failed"))
+    if (response.status === 203)
+      console.warn("nordic-weather: " + kind + " API version is deprecated: " + url)
     if (response.status === 304 && kind !== "warnFmiAtom") {
       const stored = warnStore[provider]
       const v = warnValidators(response)
@@ -568,7 +570,7 @@ Scope {
         if (v.etag && v.etag !== stored.etag) setWarnSource(provider, Object.assign({}, stored, v))
         markWarnChecked(kind, url, now, response)
       }
-    } else if (response.status === 200) {
+    } else if (response.status === 200 || response.status === 203) {
       handleWarningBody(kind, url, now, response)
     } else if (kind === "warnFmiAtom") {
       // The RSS check that asked for it counts as failed too, so the pair
@@ -730,10 +732,15 @@ Scope {
   }
 
   // The shown place's forecast is there to show: cached, answered (or
-  // failed) since, or not to be asked for while offline.
+  // failed) since, or not to be asked for right now (offline, throttled,
+  // or backing off after a failure for this URL).
   function forecastSettled() {
     var urls = requestUrls()
     if (!urls || offline) return true
+    var now = Date.now()
+    if (now < backoffUntil.met) return true
+    var failure = failures.forecast
+    if (failure && failure.key === urls.forecast && now < failure.nextMs) return true
     return forecastAnswered === urls.forecast || (!!cache.forecast && cache.forecast.key === urls.forecast)
   }
 

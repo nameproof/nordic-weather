@@ -545,6 +545,34 @@ test("only usable forecasts and nowcasts are cached or kept from disk", () => {
   assert.equal(Object.getPrototypeOf(polluted), Object.prototype)
   assert.equal(polluted.polluted, undefined)
   assert.equal(Object.getPrototypeOf(polluted.elevations), Object.prototype)
+
+  // HTTP validators (ETag / Last-Modified) reject control chars and oversized values.
+  const injected = "Mon, 01 Jan 2026 00:00:00 GMT\r\nX-Injected: yes"
+  const huge = "a".repeat(2000)
+  assert.deepEqual(M.usableCache({ forecast: Object.assign({}, good, { lastModified: injected }) }, nowMs), {})
+  assert.deepEqual(M.usableCache({ forecast: Object.assign({}, good, { lastModified: huge }) }, nowMs), {})
+  assert.deepEqual(M.parseWarningStore(JSON.stringify({ version: 2, sources: {
+    smhi: { key: M.SMHI_WARNINGS_URL, etag: "\"a\"\r\nX-Bad: 1", lastModified: "", warnings: [] }
+  } })), {})
+  assert.deepEqual(M.parseWarningStore(JSON.stringify({ version: 2, sources: {
+    smhi: { key: M.SMHI_WARNINGS_URL, etag: huge, lastModified: "", warnings: [] }
+  } })), {})
+  const cmd = M.curlCommand("https://api.met.no/test", injected, 10, "agent/1", "\"a\"\r\nX-Bad: 1")
+  assert.ok(!cmd.includes("-H"), "invalid validators must not become curl -H arguments")
+  const parsedHuge = M.parseHttpResponse("HTTP/2 200\r\netag: " + huge + "\r\nlast-modified: " + huge + "\r\n\r\n{}")
+  assert.equal(parsedHuge.headers.etag, undefined)
+  assert.equal(parsedHuge.headers["last-modified"], undefined)
+
+  // Favourites reject out-of-range coordinates, non-numeric values and wild elevations.
+  const favs = M.parseFavorites(JSON.stringify([
+    { name: "TooNorth", latitude: 95, longitude: 12 },
+    { name: "TooEast", latitude: 58, longitude: 181 },
+    { name: "Bool", latitude: true, longitude: 12 },
+    { name: "Valid", latitude: 58, longitude: 12, elevation: 1e300 }
+  ]))
+  assert.equal(favs.length, 1)
+  assert.equal(favs[0].name, "Valid")
+  assert.equal(favs[0].elevation, null)
 })
 
 test("dates, coordinates and elevations from providers stay in range", () => {

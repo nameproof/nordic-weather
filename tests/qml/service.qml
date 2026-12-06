@@ -151,6 +151,19 @@ Scope {
     service.handleWarningResponse("warnSmhi", Model.SMHI_WARNINGS_URL, "HTTP/2 304\r\nexpires: Fri, 31 Dec 2099 23:59:59 GMT\r\n\r\n")
     check(service.warnChecked.warnSmhi && service.warnChecked.warnSmhi.expiresMs <= Date.now() + 24 * 3600000 + 1000,
           "warning checks expire within a day")
+    // MET deprecated-API HTTP 203 is accepted for warnings just like forecasts.
+    var metUrl = service.metWarningsUrl()
+    service.handleWarningResponse("warnMet", metUrl, 'HTTP/2 203\r\n\r\n{"features":[]}')
+    check(service.warnStore.met && service.warnStore.met.key === metUrl && !service.failures.warnMet,
+          "warning HTTP 203 is accepted")
+    // Forecast is settled while MET is in 429 backoff or backing off after a failure for this URL.
+    service.forecastAnswered = ""
+    service.backoffUntil = Object.assign({}, service.backoffUntil, { met: Date.now() + 600000 })
+    check(service.forecastSettled(), "forecast is settled during MET 429 backoff")
+    service.backoffUntil = Object.assign({}, service.backoffUntil, { met: 0 })
+    service.failures = { forecast: { key: urls.forecast, count: 1, nextMs: Date.now() + 60000 } }
+    check(service.forecastSettled(), "forecast is settled during failure backoff for this URL")
+    service.failures = ({})
     service.warnStore = ({})
     service.warnChecked = ({})
     service.cache = {}

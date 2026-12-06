@@ -614,14 +614,23 @@ function requestService(kind) {
     : kind === "warnSmhi" ? "smhi" : kind === "warnFmiRss" || kind === "warnFmiAtom" ? "fmi" : "met"
 }
 
+// HTTP conditional request validators (ETag / Last-Modified): single-line
+// printable text within a modest cap, never control characters (CR/LF would
+// inject headers into curl -H).
+var MAX_HTTP_VALIDATOR_CHARS = 1024
+
+function validHttpValidator(value) {
+  return typeof value === "string" && value.length <= MAX_HTTP_VALIDATOR_CHARS && !/[\x00-\x1f\x7f]/.test(value)
+}
+
 // argv for one request. `-D -` puts the response headers ahead of the body
 // on stdout so Expires / Last-Modified / ETag reach parseHttpResponse; a
 // proxy's CONNECT reply is left out of them. With both validators the
 // server goes by the ETag (RFC 9110).
 function curlCommand(url, lastModified, maxTime, agent, etag) {
   var args = ["-sS", "--compressed", "--max-time", String(maxTime || 10), "-A", agent, "-D", "-", "--suppress-connect-headers"]
-  if (etag) args.push("-H", "If-None-Match: " + etag)
-  if (lastModified) args.push("-H", "If-Modified-Since: " + lastModified)
+  if (etag && validHttpValidator(etag)) args.push("-H", "If-None-Match: " + etag)
+  if (lastModified && validHttpValidator(lastModified)) args.push("-H", "If-Modified-Since: " + lastModified)
   args.push("--url", url)
   return cappedCurl(args)
 }
@@ -650,7 +659,12 @@ function parseHttpResponse(raw) {
     result.headers = {}
     for (var i = 1; i < lines.length; i++) {
       var colon = lines[i].indexOf(":")
-      if (colon > 0) result.headers[lines[i].slice(0, colon).trim().toLowerCase()] = lines[i].slice(colon + 1).trim()
+      if (colon > 0) {
+        var hName = lines[i].slice(0, colon).trim().toLowerCase()
+        var hVal = lines[i].slice(colon + 1).trim()
+        if ((hName !== "etag" && hName !== "last-modified") || validHttpValidator(hVal))
+          result.headers[hName] = hVal
+      }
     }
   }
   result.body = rest
@@ -692,7 +706,7 @@ var CACHE_RESPONSE_KINDS = ["forecast", "nowcast", "sun", "moon", "yrObs", "yrNo
 function usableCacheEntry(kind, entry, nowMs) {
   if (!entry || typeof entry !== "object" || typeof entry.key !== "string" || typeof entry.body !== "string"
       || !plausibleTime(entry.expiresMs) || !plausibleTime(entry.fetchedMs)
-      || (entry.lastModified !== undefined && typeof entry.lastModified !== "string")) return false
+      || (entry.lastModified !== undefined && !validHttpValidator(entry.lastModified))) return false
   if (kind === "nowcast" && entry.body === "") return true
   if (kind === "forecast" || kind === "nowcast") return usableTimeseries(kind, parseTimeseries(entry.body), nowMs)
   if (kind === "sun") return parseSun(entry.body, entry.fetchedMs) !== null
@@ -1333,12 +1347,14 @@ function parseFavorites(text) {
   for (var i = 0; i < list.length && out.length < FAVORITES_MAX; i++) {
     var f = list[i]
     if (!f || typeof f.name !== "string" || f.name.trim() === "") continue
+    var lat = coordinate(f.latitude), lon = coordinate(f.longitude)
+    if (!isNum(lat) || !isNum(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue
     var place = {
       name: boundedText(f.name, MAX_PLACE_NAME_CHARS),
       description: boundedText(f.description, 2 * MAX_PLACE_NAME_CHARS + 2),
-      latitude: Number(f.latitude),
-      longitude: Number(f.longitude),
-      elevation: isNum(f.elevation) ? f.elevation : null
+      latitude: lat,
+      longitude: lon,
+      elevation: plausibleElevation(f.elevation) ? f.elevation : null
     }
     var key = placeKey(place)
     if (key === "" || seen[key]) continue
@@ -2125,7 +2141,7 @@ function xmlText(value) {
 // with no closing tag after it throws: the document is cut off or malformed,
 // and the FMI parsers then read it as unreadable rather than as fewer items.
 function xmlAll(xml, tag) {
-  var open = new RegExp("<(?:\\w+:)?" + tag + "(?=[\\s>])", "g")
+  var open = new RegExp("<(?:\\w+:)?" + tag + "(?=[\\s/>])", "g")
   var close = new RegExp("</(?:\\w+:)?" + tag + ">", "g")
   var out = [], m, gt = -1
   while ((m = open.exec(xml)) !== null) {
@@ -2318,8 +2334,8 @@ function parseWarningStore(text) {
   for (var provider in WARNING_PROVIDER_NAMES) {
     var src = ownValue(data.sources, provider)
     if (!src || typeof src !== "object" || typeof src.key !== "string" || !Array.isArray(src.warnings)) continue
-    if ((src.etag !== undefined && typeof src.etag !== "string")
-        || (src.lastModified !== undefined && typeof src.lastModified !== "string")) continue
+    if ((src.etag !== undefined && !validHttpValidator(src.etag))
+        || (src.lastModified !== undefined && !validHttpValidator(src.lastModified))) continue
     if (src.ids !== undefined && !(Array.isArray(src.ids) && src.ids.length <= MAX_FMI_ENTRIES
         && src.ids.every(function(id) { return typeof id === "string" && id.length <= MAX_FMI_ID_CHARS }))) continue
     if (src.warnings.length > MAX_WARNINGS) continue

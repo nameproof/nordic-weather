@@ -136,6 +136,14 @@ test("warnings: FMI's Atom feed, land areas in every language", () => {
   // CAP polygons are "lat,lon"; stored as lon, lat.
   assert.deepEqual(w.areas[0].polygons[0][0].slice(0, 2), [12.3, 57.8])
   assert.equal(M.parseFmiAtom("<rss/>"), null)
+  // Self-closing <area/> without whitespace stays aligned with other languages.
+  const aligned = M.parseFmiAtom(atom([
+    entry("urn:self", "Alert", capInfo("fi-FI", "yellow", "<area/>" + landArea("Oulu"))
+      + capInfo("en-GB", "yellow", "<area><areaDesc>Empty</areaDesc></area>" + landArea("Oulu EN")))
+  ]))
+  assert.equal(aligned.warnings.length, 1)
+  assert.equal(aligned.warnings[0].areas[0].name.fi, "Oulu")
+  assert.equal(aligned.warnings[0].areas[0].name.en, "Oulu EN")
 })
 
 test("warnings: inherited names, object-shaped values and oversized FMI feeds", () => {
