@@ -33,8 +33,8 @@ Item {
 
   signal prepared(string token, bool ready)
   // Frames' image files couldn't be loaded (cleaned from the cache, or
-  // not decodable): their names in directory.
-  signal failed(var files)
+  // not decodable): their names in directory and the loop key they belong to.
+  signal failed(var files, string key)
 
   function report() { prepared(token, ready) }
   onTokenChanged: Qt.callLater(report)
@@ -106,7 +106,7 @@ Item {
         && coverageImage.status !== Image.Loading
       readonly property bool imagesFailed: imagesSettled && (current.status === Image.Error
         || upcoming.status === Image.Error || coverageImage.status === Image.Error)
-      onImagesFailedChanged: if (imagesFailed) root.failed(failedFiles())
+      onImagesFailedChanged: if (imagesFailed) root.failed(failedFiles(), imageSet.snapshotKey)
 
       function failedFiles() {
         var out = []

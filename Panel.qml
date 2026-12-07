@@ -1567,6 +1567,7 @@ Panel {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                onEntered: if (!root.radarOpen && root.service) root.service.prepareRadar()
                 onClicked: root.toggleRadar()
               }
             }
@@ -2288,7 +2289,7 @@ Panel {
             onPrepared: function(token, ready) {
               if (root.service) root.service.radarImagesPrepared(token, ready)
             }
-            onFailed: function(files) { if (root.service) root.service.radarImagesFailed(files) }
+            onFailed: function(files, key) { if (root.service) root.service.radarImagesFailed(files, key) }
           }
           // Stands in for a missing image (e.g. right after a zoom): a
           // ShaderEffect warns about any texture property that is null.
@@ -2333,11 +2334,19 @@ Panel {
             // 0 → 1 while new bolts flare; 1 at rest.
             property real flash: 1
             property bool flashesPainted: false
+            property bool trailPainted: false
             onBoltsChanged: {
               var hasFresh = bolts.fresh.length > 0
+              // LIGHTNING_TRAIL_MS === 2 * LIGHTNING_FRAME_MS and lightningBolts()
+              // always picks the first in-window strike, so both lists are empty
+              // iff nothing lies in the trail window.
+              var hasTrail = hasFresh || bolts.after.length > 0
               if (hasFresh) flashAnim.restart()
               else { flashAnim.stop(); flash = 1 }
-              trail.requestPaint()
+              if (hasTrail || trailPainted) {
+                trailPainted = hasTrail
+                trail.requestPaint()
+              }
               if (hasFresh || flashesPainted) {
                 flashesPainted = hasFresh
                 flashes.requestPaint()

@@ -22,7 +22,7 @@ test("radar indexes admit only the exact HTTPS tile origin", () => {
     "file:///tmp/tile.png", "dict://127.0.0.1:6379/SET:key:value", "http://tiles.yr.no/x",
     "https://elsewhere.test/x", "https://tiles.yr.no.evil.test/x", "https://tiles.yr.no@evil.test/x",
     "https://tiles.yr.no:444/x", "https://tiles.yr.no\\@evil.test/x", "https://tiles.yr.no/x\n",
-    "--upload-file=/tmp/marker", "--proto=all"
+    "https://tiles.yr.no/x\"y", "--upload-file=/tmp/marker", "--proto=all"
   ]) {
     assert.deepEqual(M.parseTileIndex(index([NOW], url), NOW), [], url)
     assert.equal(M.tileUrl(url, 6, 1, 2), "", url)
@@ -45,19 +45,23 @@ test("real curl downloads HTTPS tiles without protocol, option or glob injection
       res.end("tile")
     }, async (base, env) => {
       const port = sockets.address().port
-      const downloads = [
-        { url: "file://" + marker, file: "r_file.png" },
-        { url: "dict://127.0.0.1:" + port + "/SET:key:value", file: "r_dict.png" },
-        { url: "http://127.0.0.1:" + port + "/tile", file: "r_http.png" },
-        { url: "--upload-file=" + marker, file: "r_option.png" },
-        { url: base + "/literal[1-3].png", file: "r_good.png" }
+      const tiles = [{ z: 6, x: 1, y: 1 }]
+      const frames = [
+        { timeMs: 1, template: "file://" + marker },
+        { timeMs: 2, template: "dict://127.0.0.1:" + port + "/SET:key:value" },
+        { timeMs: 3, template: "http://127.0.0.1:" + port + "/tile" },
+        { timeMs: 4, template: "--upload-file=" + marker },
+        { timeMs: 5, template: base + "/quote\"inject" },
+        { timeMs: 6, template: base + "/literal[1-3].png" }
       ]
-      const r = await runCommand(M.tileDownloadCommand(path.join(dir, "cache", "tiles"), downloads, "test"), env)
+      const cmd = M.radarDownloadCommand(path.join(dir, "cache", "tiles"), tiles, frames, "test")
+      assert.match(cmd[3], /curl -q /, "production curl command must pass -q first")
+      const r = await runCommand(cmd, env)
       assert.equal(r.code, 0, r.stderr)
-      assert.equal(r.stdout.trim(), "1 4")
+      assert.equal(r.stdout.trim(), "done 1 5 0")
       assert.deepEqual(seen, [{ url: "/literal[1-3].png", method: "GET" }])
       assert.equal(connections, 0)
-      assert.deepEqual(fs.readdirSync(path.join(dir, "cache", "tiles")), ["r_good.png"])
+      assert.deepEqual(fs.readdirSync(path.join(dir, "cache", "tiles")), ["r_6_6_1_1.png"])
 
       // The generic API helper also restricts protocols and consumes the
       // URL as a value. These never become local reads or curl options.
@@ -82,17 +86,18 @@ test("downloads replace final symlinks and never write through planted partial f
     fs.mkdirSync(tiles, { recursive: true })
     const marker = path.join(dir, "outside.txt")
     fs.writeFileSync(marker, "untouched")
-    fs.symlinkSync(marker, path.join(tiles, "r_test.png"))
-    fs.symlinkSync(marker, path.join(tiles, "r_test.png.part"))
+    fs.symlinkSync(marker, path.join(tiles, "r_1_6_1_1.png"))
+    fs.symlinkSync(marker, path.join(tiles, "r_1_6_1_1.png.part"))
     await withHttpsServer((req, res) => res.end("new tile"), async (base, env) => {
-      const r = await runCommand(M.tileDownloadCommand(tiles, [{ url: base + "/tile", file: "r_test.png" }], "test"), env)
+      const r = await runCommand(M.radarDownloadCommand(tiles, [{ z: 6, x: 1, y: 1 }],
+        [{ timeMs: 1, template: base + "/tile" }], "test"), env)
       assert.equal(r.code, 0, r.stderr)
-      assert.equal(r.stdout.trim(), "1 0")
+      assert.equal(r.stdout.trim(), "ready 1\ndone 1 0 1")
     })
     assert.equal(fs.readFileSync(marker, "utf8"), "untouched")
-    assert.equal(fs.lstatSync(path.join(tiles, "r_test.png")).isSymbolicLink(), false)
-    assert.equal(fs.readFileSync(path.join(tiles, "r_test.png"), "utf8"), "new tile")
-    assert.ok(fs.lstatSync(path.join(tiles, "r_test.png.part")).isSymbolicLink())
+    assert.equal(fs.lstatSync(path.join(tiles, "r_1_6_1_1.png")).isSymbolicLink(), false)
+    assert.equal(fs.readFileSync(path.join(tiles, "r_1_6_1_1.png"), "utf8"), "new tile")
+    assert.ok(fs.lstatSync(path.join(tiles, "r_1_6_1_1.png.part")).isSymbolicLink())
     assert.ok(!fs.readdirSync(tiles).some((name) => name.startsWith(".nw-")))
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
@@ -125,7 +130,7 @@ test("cache setup, downloads and composition refuse linked roots or tiles folder
       const settings = path.join(dir, "settings-" + path.basename(cache))
       for (const cmd of [
         M.cacheSetupCommand(cache, settings),
-        M.tileDownloadCommand(path.join(cache, "tiles"), [], "test"),
+        M.radarDownloadCommand(path.join(cache, "tiles"), [], [], "test"),
         M.frameComposeCommand(path.join(cache, "tiles"), 256, 192, 256, [])
       ]) {
         const r = execute(cmd)
@@ -231,6 +236,153 @@ test("bounded PNG composition preserves larger canvases, scaled tiles and final 
     assert.match(info, /^659x761 (blue|srgba\(0,0,255,1\))$/)
     assert.ok(!fs.readdirSync(tiles).some((name) => name.startsWith(".nw-")))
     assert.equal(execute(M.frameComposeCommand(tiles, 2000, 761, 512, [spec])).status, 1)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("streaming radar download emits ready before later transfers finish, aborts on 429, and supports disk-only scans", async () => {
+  const { spawn } = require("node:child_process")
+  const dir = temp()
+  try {
+    const tilesDir = path.join(dir, "cache", "tiles")
+    const grid = [{ z: 6, x: 1, y: 1 }]
+    // Gate frames 4..6 until "ready 3" and frame 7 until "ready 6" so
+    // stepEmit = 3 progression (ready 3 -> ready 6 -> ready 7 -> done 7 0 7) is deterministic.
+    const held46 = [], held7 = []
+    let sawReady3 = false, sawReady6 = false
+    await withHttpsServer((req, res) => {
+      if (!sawReady3 && /^\/f[4-6]$/.test(req.url)) held46.push(() => res.end("tile-" + req.url))
+      else if (!sawReady6 && req.url === "/f7") held7.push(() => res.end("tile-" + req.url))
+      else res.end("tile-" + req.url)
+    }, async (base, env) => {
+      const frames = [1, 2, 3, 4, 5, 6, 7].map((i) => ({ timeMs: i, template: base + "/f" + i }))
+      const cmd = M.radarDownloadCommand(tilesDir, grid, frames, "test", { firstEmit: 3, stepEmit: 3 })
+      const lines = await new Promise((resolve, reject) => {
+        const proc = spawn(cmd[0], cmd.slice(1), { env })
+        const out = []
+        let buf = ""
+        const safety = setTimeout(() => { proc.kill("SIGTERM"); reject(new Error("stream timed out: " + out.join(" | "))) }, 8000)
+        proc.stdout.setEncoding("utf8")
+        proc.stdout.on("data", (chunk) => {
+          buf += chunk
+          let nl
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, nl).trim()
+            buf = buf.slice(nl + 1)
+            if (!line) continue
+            out.push(line)
+            if (line === "ready 3") {
+              sawReady3 = true
+              while (held46.length) held46.shift()()
+            } else if (line === "ready 6") {
+              sawReady6 = true
+              while (held7.length) held7.shift()()
+            }
+          }
+        })
+        proc.on("error", (e) => { clearTimeout(safety); reject(e) })
+        proc.on("close", (code) => {
+          clearTimeout(safety)
+          if (code !== 0) reject(new Error("exit " + code))
+          else resolve(out)
+        })
+      })
+      assert.ok(sawReady3 && sawReady6, "ready 3 and ready 6 must flush before held transfers complete")
+      assert.deepEqual(lines, ["ready 3", "ready 6", "ready 7", "done 7 0 7"])
+    })
+
+    // Disk-only scan (allowNetwork: false) with partial cache makes zero HTTP requests.
+    fs.unlinkSync(path.join(tilesDir, "r_4_6_1_1.png"))
+    let netHits = 0
+    await withHttpsServer((req, res) => { netHits++; res.end("tile") }, async (base, env) => {
+      const frames = [1, 2, 3, 4, 5].map((i) => ({ timeMs: i, template: base + "/f" + i }))
+      const r = await runCommand(M.radarDownloadCommand(tilesDir, grid, frames, "test", { allowNetwork: false }), env)
+      assert.equal(r.code, 0, r.stderr)
+      assert.equal(r.stdout.trim(), "ready 3\ndone 0 1 3")
+      assert.equal(netHits, 0)
+    })
+
+    // HTTP 429 emits throttled and stops curl before draining 60 queued transfers (>24 slots).
+    const tiles429 = path.join(dir, "cache429", "tiles")
+    let hits429 = 0
+    await withHttpsServer((req, res) => {
+      hits429++
+      res.statusCode = 429
+      setTimeout(() => res.end("slow down"), hits429 === 1 ? 0 : 120)
+    }, async (base, env) => {
+      const frames = Array.from({ length: 60 }, (_, i) => ({ timeMs: i + 1, template: base + "/t" + i }))
+      const r = await runCommand(M.radarDownloadCommand(tiles429, grid, frames, "test"), env)
+      assert.equal(r.code, 0, r.stderr)
+      const lines = r.stdout.trim().split("\n")
+      assert.equal(lines[0], "throttled")
+      assert.match(lines[lines.length - 1], /^done 0 60 0$/)
+      assert.ok(hits429 < 60, "expected queued 429 transfers to stop early, got " + hits429)
+    })
+
+    // Defense in depth: a malformed frameId containing "|" cannot alter the URL argument.
+    const badId = execute(M.radarDownloadCommand(tilesDir, grid,
+      [{ timeMs: "1|https://evil.test/x", template: "https://tiles.yr.no/ok" }], "test"))
+    assert.notEqual(badId.status, 0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("SIGTERM cancels download and compose process trees cleanly without stray children or temp dirs", async () => {
+  const { spawn } = require("node:child_process")
+  const dir = temp()
+  const isRunning = (pid) => {
+    try {
+      const st = fs.readFileSync("/proc/" + pid + "/stat", "utf8")
+      const state = st.slice(st.lastIndexOf(")") + 2, st.lastIndexOf(")") + 3)
+      return state !== "Z" && state !== "X"
+    } catch { return false }
+  }
+  try {
+    // 1. Composer cancellation: fake magick records its PID and sleeps; SIGTERM kills worker + magick + .nw-frames.*
+    const bin = path.join(dir, "bin")
+    fs.mkdirSync(bin)
+    const magickPidFile = path.join(dir, "magick.pid")
+    fs.writeFileSync(path.join(bin, "magick"),
+      `#!/bin/bash\necho $$ > "${magickPidFile}"\nexec sleep 10\n`, { mode: 0o755 })
+    const tilesDir = path.join(dir, "cache", "tiles")
+    fs.mkdirSync(tilesDir, { recursive: true })
+    fs.writeFileSync(path.join(tilesDir, "r_1_6_1_1.png"), "tile")
+    const composeCmd = M.frameComposeCommand(tilesDir, 64, 64, 64, ["f_1.png|r_1_6_1_1.png:0:0"])
+    const cProc = spawn(composeCmd[0], composeCmd.slice(1), {
+      env: { ...process.env, PATH: bin + ":" + process.env.PATH }
+    })
+    const t0 = Date.now()
+    while (!fs.existsSync(magickPidFile) && Date.now() - t0 < 2000) await new Promise((r) => setTimeout(r, 10))
+    const mPid = Number(fs.readFileSync(magickPidFile, "utf8").trim())
+    assert.ok(mPid > 0 && isRunning(mPid), "magick worker started")
+    cProc.kill("SIGTERM")
+    await new Promise((r) => cProc.on("close", r))
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(isRunning(mPid), false, "magick grandchild terminated on SIGTERM")
+    assert.ok(!fs.readdirSync(tilesDir).some((n) => n.startsWith(".nw-")), "compose temp dir cleaned up")
+
+    // 2. Downloader cancellation: held-open HTTPS transfer; SIGTERM closes curl's connection + cleans .nw-tiles.*
+    const dlDir = path.join(dir, "dl", "tiles")
+    let connected = false, closed = false
+    await withHttpsServer((req, res) => {
+      connected = true
+      req.on("close", () => { closed = true })
+      res.on("close", () => { closed = true })
+    }, async (base, env) => {
+      const dlCmd = M.radarDownloadCommand(dlDir, [{ z: 6, x: 1, y: 1 }], [{ timeMs: 1, template: base + "/hang" }], "test")
+      const dProc = spawn(dlCmd[0], dlCmd.slice(1), { env })
+      const start = Date.now()
+      while (!connected && Date.now() - start < 2000) await new Promise((r) => setTimeout(r, 10))
+      assert.ok(connected, "curl connected")
+      dProc.kill("SIGTERM")
+      await new Promise((r) => dProc.on("close", r))
+      const waitClose = Date.now()
+      while (!closed && Date.now() - waitClose < 1000) await new Promise((r) => setTimeout(r, 10))
+      assert.ok(closed, "curl closed the held HTTPS connection on SIGTERM")
+      assert.ok(!fs.readdirSync(dlDir).some((n) => n.startsWith(".nw-")), "download temp dir cleaned up")
+    })
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

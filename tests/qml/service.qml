@@ -48,6 +48,7 @@ Scope {
     directory: service.tilesDir
     token: service.yrPresentationToken
     onPrepared: function(token, ready) { service.radarImagesPrepared(token, ready) }
+    onFailed: function(files, key) { service.radarImagesFailed(files, key) }
   }
 
   // A frame file that isn't a PNG, in the service's tiles folder.
@@ -334,20 +335,106 @@ Scope {
       service.yrRetryCount = 3
       check(service.yrRadarUnavailable, "radar reports unavailable after repeated tile failures")
       service.yrRetryCount = 0
-      // A failed tile download for an older key must not arm retries for the current key.
+      // A failed tile download for an older key or generation must not arm retries for the current key.
       var staleKey = service.yrRadarKey
       var tileProc = service.radarDownloadProc
       var atomProc = service.fmiAtomProc
       check(!!tileProc && !!atomProc, "found internal tile and FMI Atom processes")
-      tileProc.finished("stale-other-key", false, 0, 1)
+      tileProc.key = "stale-other-key"
+      tileProc.gen = service.yrDownloadGen
+      tileProc.expectedFrames = 2
+      tileProc.allowNetwork = true
+      tileProc.cancelled = false
+      tileProc.handleLine("done 0 1 1")
       check(service.yrRetryCount === 0, "stale tile failure does not increment retries")
+
+      // 41 -> 3 transition across keys must not leak the older key's larger done count.
+      service.yrRadarDoneKey = "older-key"
+      service.yrRadarDoneCount = 41
+      tileProc.key = staleKey
+      tileProc.gen = service.yrDownloadGen
+      tileProc.expectedFrames = 5
+      tileProc.cancelled = false
+      tileProc.handleLine("ready 3")
+      check(service.yrRadarDoneKey === staleKey && service.yrRadarDoneCount === 3, "new key ready count must not inherit older key count")
+      // Authoritative done scan can lower the prefix when a tile disappears.
+      tileProc.handleLine("done 0 1 2")
+      check(service.yrRadarDoneCount === 2 && service.yrRetryCount === 1, "authoritative done lowers prefix and arms retry")
+      service.yrRetryCount = 0
+
+      // Cold 429 after disk-only scan with zero tiles reports unavailable.
+      service.yrShown = null
+      service.yrDiskScannedKey = staleKey
+      service.backoffUntil = Object.assign({}, service.backoffUntil, { yr: Date.now() + 600000 })
+      check(service.yrRadarUnavailable, "cold 429 after disk scan reports unavailable")
+      service.backoffUntil = Object.assign({}, service.backoffUntil, { yr: 0 })
+      service.yrDiskScannedKey = ""
+
+      // Pause -> two refreshes -> resume: stale yrPending from an older key is cleared and never published.
+      service.yrShown = Object.assign(loop("shown-a", [0, 300000]), { base: "shown-a", partial: false })
+      service.yrPending = Object.assign(loop("pending-b", [300000, 600000]), { base: "pending-b", partial: false })
+      check(!service.publishYrLoop(true), "pending loop from another key must not publish")
+      // Old displayed loop failing while a valid replacement is pending drops the broken loop and publishes replacement immediately.
+      service.yrPending = Object.assign(loop(staleKey, [300000, 600000]), { base: staleKey, partial: false })
+      service.radarImagesFailed(["f_rain_0.png"], "shown-a")
+      check(service.yrShown && service.yrShown.base === staleKey, "failing old displayed loop unblocks ready replacement")
+      // Retired key failure is ignored without touching current state.
+      service.radarImagesFailed(["f_rain_0.png"], "retired-key")
+      check(service.yrShown && service.yrShown.base === staleKey && service.yrRepairCount === 0, "retired failure is ignored")
+
+      // Finding 1 regression: an unpublished background batch that skipped its mask must NOT publish if yrShown clears mid-compose.
+      var compProc = service.radarComposeProc
+      service.yrShown = null
+      service.yrPending = null
+      service.yrComposedKey = ""
+      service.yrComposedCount = 0
+      service.yrComposedMaskFile = ""
+      compProc.gen = ++service.yrComposeGen
+      compProc.cancelled = false
+      compProc.pruned = false
+      compProc.maskFile = ""
+      compProc.loop = { frames: service.yrRadar.frames, ready: 1, partial: true, base: staleKey,
+                        nowIndex: service.yrRadar.nowIndex, viewKey: service.yrViewKey, key: staleKey + "|1" }
+      compProc.finished(staleKey + "|1", true, 1, 1)
+      check(!service.yrShownValid && service.yrPending === null, "maskless background batch must not publish without its coverage mask")
+
+      // Finding 1b regression: a background prefix already composed with its mask publishes immediately when the old displayed loop fails.
+      var readyLoop = { frames: service.yrRadar.frames, ready: 1, partial: true, base: staleKey,
+                        nowIndex: service.yrRadar.nowIndex, viewKey: service.yrViewKey, key: staleKey + "|1" }
+      service.yrShown = Object.assign(loop("shown-old", [0, 300000]), { base: "shown-old", partial: false })
+      service.yrPending = null
+      service.yrRadarDoneKey = staleKey
+      service.yrRadarDoneCount = 1
+      service.yrComposedKey = staleKey
+      service.yrComposedCount = 1
+      service.yrComposedMaskFile = Model.radarMaskFile(readyLoop.frames[Model.radarCoverageIndex(readyLoop)], service.yrViewKey)
+      service.radarImagesFailed(["f_rain_0.png"], "shown-old")
+      service.maybeComposeYrFrames()
+      check(service.yrShownValid && service.yrShown.base === staleKey && service.yrPlayLimit === 1,
+            "already-composed masked background prefix publishes when old loop fails")
+
+      // Finding 2 regression: clearing yrPending on key change resets yrComposedKey for that pending loop so returning to it can republish.
+      service.yrComposedKey = "pending-b"
+      service.yrComposedCount = 41
+      service.yrPending = Object.assign(loop("pending-b", [300000, 600000]), { base: "pending-b", partial: false })
+      service.onYrRadarKeyChanged()
+      check(service.yrPending === null && service.yrComposedKey === "" && service.yrComposedCount === 0,
+            "discarding yrPending clears its composed bookkeeping")
+
       // Failed process starts (missing binary) clear fmiPending and arm tile retry backoff.
+      service.cancelYrCompose()
+      service.yrRadarDoneKey = ""
       service.fmiPending = { key: Model.FMI_RSS_URL, etag: "", lastModified: "", ids: [], response: { headers: {} } }
       atomProc.url = Model.FMI_ATOM_URL
       atomProc.didStart = false
       atomProc.command = ["/nonexistent-binary-nordic-weather-test"]
       atomProc.running = true
       tileProc.key = staleKey
+      tileProc.gen = ++service.yrDownloadGen
+      tileProc.expectedFrames = 2
+      tileProc.allowNetwork = true
+      tileProc.cancelled = false
+      tileProc.gotDone = false
       tileProc.didStart = false
       tileProc.command = ["/nonexistent-binary-nordic-weather-test"]
       tileProc.running = true

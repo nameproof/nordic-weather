@@ -99,6 +99,16 @@ Scope {
     if (!anyOpen) maybeFetch(false, true)
   }
 
+  // The pointer is on the panel's Radar button: refresh only the two small
+  // index JSONs ahead of the click (no tiles or composition).
+  function prepareRadar() {
+    if (!Model.hasCoordinates(location) || !cacheLoaded || offline || yrRadarActive) return
+    var now = Date.now()
+    if (now < backoffUntil.yr) return
+    startFetch(yrObsProc, "yrObs", Model.YR_RADAR_OBS_INDEX, isDue("yrObs", Model.YR_RADAR_OBS_INDEX, now))
+    startFetch(yrNowProc, "yrNow", Model.YR_RADAR_NOWCAST_INDEX, isDue("yrNow", Model.YR_RADAR_NOWCAST_INDEX, now))
+  }
+
   onAnyOpenChanged: if (anyOpen) {
     openedMs = Date.now()
     readLocation()
@@ -143,8 +153,12 @@ Scope {
     || connectivity === NetworkConnectivity.Limited || connectivity === NetworkConnectivity.Portal
   onConnectivityChanged: {
     console.log("nordic-weather: connectivity " + connectivity)
-    if (connectivity === NetworkConnectivity.Full) {
+    if (connectivity === NetworkConnectivity.None || connectivity === NetworkConnectivity.Limited
+        || connectivity === NetworkConnectivity.Portal) {
+      if (yrRadarProc.running && yrRadarProc.allowNetwork) cancelYrDownload()
+    } else if (connectivity === NetworkConnectivity.Full) {
       failures = ({})
+      yrDiskScannedKey = ""
       // Later: `offline` (derived from connectivity) may not have caught up
       // yet in this handler, and would skip the fetch (e.g. after a wake).
       Qt.callLater(maybeFetch, false)
@@ -276,8 +290,8 @@ Scope {
       startFetch(yrObsProc, "yrObs", Model.YR_RADAR_OBS_INDEX, force || isDue("yrObs", Model.YR_RADAR_OBS_INDEX, now))
       startFetch(yrNowProc, "yrNow", Model.YR_RADAR_NOWCAST_INDEX, force || isDue("yrNow", Model.YR_RADAR_NOWCAST_INDEX, now))
       startFetch(lightningProc, "lightning", Model.YR_LIGHTNING_URL, force || isDue("lightning", Model.YR_LIGHTNING_URL, now))
-      maybeDownloadYrTiles()
     }
+    if (yrRadarActive) maybeDownloadYrTiles()
   }
 
   function startFetch(proc, kind, url, due) {
@@ -355,6 +369,7 @@ Scope {
       const next = Object.assign({}, backoffUntil)
       next[service] = now + 10 * 60000
       backoffUntil = next
+      if (service === "yr" && yrRadarProc.running && yrRadarProc.allowNetwork) cancelYrDownload()
       recordFailure(kind, url, "HTTP 429")
     } else {
       if (response.status === 403) console.warn("nordic-weather: 403 Forbidden for " + url)
@@ -820,7 +835,10 @@ Scope {
   onYrRadarActiveChanged: {
     yrRetry.stop()
     yrRetryCount = 0
-    if (!yrRadarActive) return
+    if (!yrRadarActive) {
+      cancelYrWork()
+      return
+    }
     yrPlayhead = { frame: 0, tick: yrPlayhead.tick }
     yrPaused = false
     var now = Date.now()
@@ -834,6 +852,7 @@ Scope {
     if (!yrRadarUsable) dropYrLoops()
     // Later: the map view derived from this panel may not have caught up.
     Qt.callLater(maybeFetch, false)
+    Qt.callLater(maybeDownloadYrTiles)
     Qt.callLater(maybeComposeYrFrames)
   }
 
@@ -861,7 +880,8 @@ Scope {
   readonly property bool yrRadarUnavailable: yrRadarFailed
     || (!yrRadarUsable && !yrAwaiting.yrObs && !yrAwaiting.yrNow && !yrObsProc.running && !yrNowProc.running
         && (!!failures.yrObs || yrClockMs < backoffUntil.yr))
-    || (!yrShownValid && !yrRadarProc.running && !yrFramesProc.running && yrRetryCount >= 3)
+    || (!yrShownValid && !yrRadarProc.running && !yrFramesProc.running && !frameRemoveProc.running
+        && (yrRetryCount >= 3 || (yrRadarKey !== "" && yrDiskScannedKey === yrRadarKey && yrClockMs < backoffUntil.yr)))
   onYrRadarUsableChanged: if (!yrRadarUsable) dropYrLoops()
 
   // Also forgets what was assembled, so the loops are built again from
@@ -872,6 +892,40 @@ Scope {
     yrPending = null
     yrComposedKey = ""
     yrComposedCount = 0
+    yrComposedMaskFile = ""
+  }
+
+  // Monotonic generations and cancellation helpers so stale download,
+  // compose or repair processes never mutate state for a newer view/key.
+  property int yrDownloadGen: 0
+  property int yrComposeGen: 0
+  property int yrRepairGen: 0
+  // Tracks the key whose offline/backoff disk-only scan has completed, so
+  // partial caches don't re-scan in a tight loop until state changes.
+  property string yrDiskScannedKey: ""
+  property double yrLastTilePruneMs: 0
+  property double yrLastFramePruneMs: 0
+  readonly property int yrPruneIntervalMs: 15 * 60000
+
+  function cancelYrDownload() {
+    yrDownloadGen++
+    if (yrRadarProc.running) {
+      yrRadarProc.cancelled = true
+      yrRadarProc.running = false
+    }
+  }
+
+  function cancelYrCompose() {
+    yrComposeGen++
+    if (yrFramesProc.running) {
+      yrFramesProc.cancelled = true
+      yrFramesProc.running = false
+    }
+  }
+
+  function cancelYrWork() {
+    cancelYrDownload()
+    cancelYrCompose()
   }
 
   // Frames of a loop couldn't load: gone from disk (cleaned up) or not
@@ -883,26 +937,48 @@ Scope {
   // nothing that can't load is held and the next radar shows at once.
   property int yrRepairCount: 0
   property bool yrRadarFailed: false
-  function radarImagesFailed(files) {
+  function radarImagesFailed(files, key) {
+    if (key && key !== yrRadarKey) {
+      // An older displayed loop broke while a newer key is loading/pending:
+      // drop it and publish any ready replacement instead of deadlocking on
+      // !yrImagesReady, without cancelling the newer key's work.
+      if (yrShownValid && loopBase(yrShown) === key) {
+        yrShown = null
+        if (!publishYrLoop(false)) Qt.callLater(maybeComposeYrFrames)
+      }
+      return
+    }
     if (frameRemoveProc.running) return
     if (yrRepairCount >= 3) {
       console.warn("nordic-weather: radar frames still fail to load, waiting for the next radar")
       yrRadarFailed = true
+      cancelYrWork()
       dropYrLoops()
       return
     }
     yrRepairCount++
     console.warn("nordic-weather: radar frame images failed to load, making them again (" + yrRepairCount + "/3)")
+    cancelYrWork()
+    frameRemoveProc.key = yrRadarKey
+    frameRemoveProc.gen = ++yrRepairGen
     frameRemoveProc.command = Model.frameRemoveCommand(tilesDir, files)
     frameRemoveProc.running = true
   }
+  function frameRemoveEnded() {
+    if (frameRemoveProc.running) return
+    if (frameRemoveProc.key === yrRadarKey && frameRemoveProc.gen === yrRepairGen) {
+      dropYrLoops()
+      yrRadarDoneKey = ""
+      yrDiskScannedKey = ""
+    }
+    Qt.callLater(maybeDownloadYrTiles)
+    Qt.callLater(maybeComposeYrFrames)
+  }
   Process {
     id: frameRemoveProc
-    onExited: {
-      root.dropYrLoops()
-      root.yrRadarDoneKey = ""
-      root.maybeDownloadYrTiles()
-    }
+    property string key: ""
+    property int gen: 0
+    onRunningChanged: if (!running) Qt.callLater(root.frameRemoveEnded)
   }
 
   // ---------------------------------------------------------------- radar: yr.no map
@@ -953,10 +1029,14 @@ Scope {
   readonly property var yrBaseTiles: mapViewState ? Model.viewTiles(mapViewState, yrMapWidth, yrMapHeight) : []
   readonly property var yrRadarTiles: mapViewState
     ? Model.viewTiles(Model.radarView(mapViewState), yrMapWidth, yrMapHeight) : []
-  // Frames download in playback order, yrBatchFrames at a time; this many
-  // frames (a prefix) of the key yrRadarDoneKey are on disk.
+  // Frames stream in playback order over one HTTP/2 session; this many
+  // frames (a contiguous prefix) of yrRadarDoneKey are on disk. Emitting
+  // every 3 frames avoids stalls on medium links while keeping each compose
+  // wave within 4 jobs (3 frames + 1 mask).
   property string yrRadarDoneKey: ""
   property int yrRadarDoneCount: 0
+  readonly property int yrFirstBatchFrames: 3
+  readonly property int yrStreamStepFrames: 3
   readonly property int yrBatchFrames: 6
 
   // Animation: 250 ms per 5-minute frame, looping straight from the last
@@ -1016,6 +1096,17 @@ Scope {
     yrRetryCount = 0
     yrRepairCount = 0
     yrRadarFailed = false
+    yrDiskScannedKey = ""
+    yrRepairGen++
+    if (yrPending && yrPending.base !== yrRadarKey) {
+      if (yrComposedKey === yrPending.base) {
+        yrComposedKey = ""
+        yrComposedCount = 0
+        yrComposedMaskFile = ""
+      }
+      yrPending = null
+    }
+    cancelYrWork()
     Qt.callLater(maybeDownloadYrTiles)
     Qt.callLater(maybeComposeYrFrames)
   }
@@ -1055,7 +1146,7 @@ Scope {
 
   function publishYrLoop(boundary, nextFrame) {
     var loop = yrPending
-    if (!loop || loop.viewKey !== yrViewKey) return false
+    if (!loop || loop.viewKey !== yrViewKey || (yrRadarKey !== "" && loop.base !== undefined && loop.base !== yrRadarKey)) return false
     // A complete loop on screen changes only at a frame boundary; a partial
     // one at once, since it may be waiting on its newest frame.
     if (yrShownValid && !yrShown.partial && yrShown.frames.length > 1 && !boundary) return false
@@ -1082,44 +1173,84 @@ Scope {
   // nothing complete of this view is on screen; otherwise once all of a
   // loop's tiles are there.
   readonly property string yrViewKey: Model.mapViewKey(mapViewState, yrMapWidth, yrMapHeight)
-  // How many frames (a prefix) of the loop yrComposedKey are assembled.
+  // How many frames (a prefix) of the loop yrComposedKey are assembled,
+  // and which coverage mask file was already built for it.
   property string yrComposedKey: ""
   property int yrComposedCount: 0
+  property string yrComposedMaskFile: ""
 
   function maybeComposeYrFrames() {
-    if (!yrRadarActive || yrViewKey === "" || yrFramesProc.running || yrRadarFailed) return
+    if (!yrRadarActive || yrViewKey === "" || yrFramesProc.running || frameRemoveProc.running || yrRadarFailed) return
     var n = yrRadar.frames.length
-    var composed = yrComposedKey === yrRadarKey ? yrComposedCount : 0
+    var sameKey = yrComposedKey === yrRadarKey
+    var composed = sameKey ? yrComposedCount : 0
+    var composedMask = sameKey ? yrComposedMaskFile : ""
     var progressive = !(yrShownValid && !yrShown.partial)
-    var ready = yrRadarReadyCount >= n ? n : progressive ? yrRadarReadyCount : 0
-    if (ready === 0 || ready <= composed) return
-    var key = yrRadarKey + (ready < n ? "|" + ready : "")
+    var ready = yrRadarReadyCount
+    if (ready === 0) return
+    // On a fresh view with nothing shown yet, compose the first 3 frames
+    // first (even if all 41 tile sets are already on disk, e.g. zooming from
+    // step 1 to step 2) so playback starts promptly before the backlog.
+    var target = ready
+    if (ready <= composed) target = composed
+    else if (!yrShownValid && composed === 0) target = Math.min(ready, yrFirstBatchFrames)
+    else if (progressive) target = Math.min(ready, composed + yrBatchFrames)
+    var key = yrRadarKey + (target < n ? "|" + target : "")
     var rv = Model.radarView(mapViewState)
-    var loop = { frames: yrRadar.frames, ready: ready, partial: ready < n, base: yrRadarKey,
+    var loop = { frames: yrRadar.frames, ready: target, partial: target < n, base: yrRadarKey,
                  nowIndex: yrRadar.nowIndex, viewKey: yrViewKey, key: key }
+    var wantMask = progressive || target > yrRadar.nowIndex
+    var coverageFrame = wantMask ? yrRadar.frames[Model.radarCoverageIndex(loop)] : null
+    var maskFile = coverageFrame ? Model.radarMaskFile(coverageFrame, yrViewKey) : ""
+    if (maskFile !== "" && maskFile === composedMask) coverageFrame = null
+    var newFrames = ready > composed ? yrRadar.frames.slice(composed, target) : []
+    if (!newFrames.length && !coverageFrame) {
+      // A previously composed background prefix (already with its required
+      // mask) can be published directly if the old displayed loop went away.
+      if (!yrShownValid && sameKey && composed > 0 && wantMask && maskFile !== "" && maskFile === composedMask) {
+        yrPending = loop
+        publishYrLoop(false)
+      }
+      return
+    }
+    var shouldPrune = Date.now() - yrLastFramePruneMs >= yrPruneIntervalMs
     yrFramesProc.key = key
+    yrFramesProc.gen = ++yrComposeGen
     yrFramesProc.loop = loop
+    yrFramesProc.maskFile = maskFile !== "" ? maskFile : composedMask
+    yrFramesProc.pruned = shouldPrune
+    yrFramesProc.cancelled = false
     yrFramesProc.didStart = false
     yrFramesProc.command = Model.frameComposeCommand(tilesDir, yrMapWidth, yrMapHeight, rv.px,
-      Model.frameComposeSpecs(yrRadarTiles, yrRadar.frames.slice(0, ready), yrViewKey,
-                              yrRadar.frames[Model.radarCoverageIndex(loop)]))
+      Model.frameComposeSpecs(yrRadarTiles, newFrames, yrViewKey, coverageFrame),
+      shouldPrune)
     yrFramesProc.running = true
   }
 
   function maybeDownloadYrTiles() {
     if (!yrRadarActive || yrRadarKey === "" || !yrRadar.frames.length || yrRadarProc.running || yrRetry.running
-        || Date.now() < backoffUntil.yr) return
-    if (yrRadarReadyCount < yrRadar.frames.length) {
-      const from = yrRadarReadyCount
-      const to = Math.min(yrRadar.frames.length, from + yrBatchFrames)
-      yrRadarProc.key = yrRadarKey
-      yrRadarProc.upTo = to
-      yrRadarProc.didStart = false
-      yrRadarProc.command = Model.tileDownloadCommand(tilesDir, Model.radarDownloads(yrRadarTiles, yrRadar.frames.slice(from, to)), userAgent)
-    } else {
+        || frameRemoveProc.running || yrRadarFailed) return
+    if (yrRadarReadyCount >= yrRadar.frames.length) {
       maybeComposeYrFrames()
       return
     }
+    var allowNet = !offline && Date.now() >= backoffUntil.yr
+    if (!allowNet && yrDiskScannedKey === yrRadarKey) return
+    var shouldPrune = Date.now() - yrLastTilePruneMs >= yrPruneIntervalMs
+    yrRadarProc.key = yrRadarKey
+    yrRadarProc.gen = ++yrDownloadGen
+    yrRadarProc.expectedFrames = yrRadar.frames.length
+    yrRadarProc.allowNetwork = allowNet
+    yrRadarProc.pruned = shouldPrune
+    yrRadarProc.cancelled = false
+    yrRadarProc.gotDone = false
+    yrRadarProc.didStart = false
+    yrRadarProc.command = Model.radarDownloadCommand(tilesDir, yrRadarTiles, yrRadar.frames, userAgent, {
+      firstEmit: yrFirstBatchFrames,
+      stepEmit: yrStreamStepFrames,
+      prune: shouldPrune,
+      allowNetwork: allowNet
+    })
     yrRadarProc.running = true
   }
 
@@ -1537,13 +1668,15 @@ Scope {
   FetchProcess { id: warnFmiAtomProc; kind: "warnFmiAtom" }
   readonly property var fmiAtomProc: warnFmiAtomProc
 
-  // Both scripts print two numbers (see Model.tileDownloadCommand and
-  // Model.frameComposeCommand). The next step starts once the process has
-  // exited: its output can end while it still counts as running. A failed
-  // start signals nothing else, so it reports failure before going idle.
+  // Frame composition prints "<images> <images on disk>" (Model.frameComposeCommand).
+  // The next step starts once the process has exited: its output can end while
+  // it still counts as running. A failed start signals nothing else, so it
+  // reports failure before going idle unless it was explicitly cancelled.
   component TileProcess: Process {
     id: tileProc
     property string key: ""
+    property int gen: 0
+    property bool cancelled: false
     property bool didStart: false
     signal finished(string key, bool ok, int first, int second)
     signal idle()
@@ -1551,7 +1684,7 @@ Scope {
     onRunningChanged: if (!running) Qt.callLater(tileProc.settle)
     function settle() {
       if (running) return
-      if (!didStart && key !== "") {
+      if (!cancelled && !didStart && key !== "") {
         didStart = true
         finished(key, false, 0, 0)
       }
@@ -1560,60 +1693,122 @@ Scope {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        if (tileProc.cancelled) return
         var n = text.trim().split(/\s+/)
         tileProc.finished(tileProc.key, n.length === 2, parseInt(n[0], 10) || 0, parseInt(n[1], 10) || 0)
       }
     }
   }
 
-  TileProcess {
+  // Streaming radar tile downloader (Model.radarDownloadCommand): reads
+  // "ready <prefix>", "throttled", and "done <fetched> <missing> <prefix>"
+  // line by line while curl keeps one HTTP/2 session open.
+  Process {
     id: yrRadarProc
-    property int upTo: 0
-    onFinished: (key, ok, fetched, missing) => {
-      console.log("nordic-weather: yr radar tiles, " + fetched + " fetched" + (missing ? ", " + missing + " missing" : ""))
-      if (!ok || missing > 0) {
-        if (key === root.yrRadarKey) {
+    property string key: ""
+    property int gen: 0
+    property int expectedFrames: 0
+    property bool allowNetwork: true
+    property bool pruned: false
+    property bool cancelled: false
+    property bool gotDone: false
+    property bool didStart: false
+    onStarted: didStart = true
+    onRunningChanged: if (!running) Qt.callLater(yrRadarProc.settle)
+    function handleLine(line) {
+      if (cancelled || gen !== root.yrDownloadGen || key !== root.yrRadarKey) return
+      var parts = String(line).trim().split(/\s+/)
+      if (!parts.length) return
+      if (parts[0] === "throttled") {
+        console.warn("nordic-weather: throttled by yr radar tiles (429), pausing yr requests for 10 min")
+        const next = Object.assign({}, root.backoffUntil)
+        next.yr = Date.now() + 10 * 60000
+        root.backoffUntil = next
+        return
+      }
+      if (parts[0] === "ready" && parts.length === 2) {
+        const count = parseInt(parts[1], 10)
+        if (isNaN(count) || count < 1 || count > expectedFrames) return
+        root.yrRadarDoneCount = key === root.yrRadarDoneKey ? Math.max(root.yrRadarDoneCount, count) : count
+        root.yrRadarDoneKey = key
+        Qt.callLater(root.maybeComposeYrFrames)
+      } else if (parts[0] === "done" && parts.length === 4) {
+        const fetched = parseInt(parts[1], 10)
+        const missing = parseInt(parts[2], 10)
+        const prefix = parseInt(parts[3], 10)
+        if (isNaN(fetched) || isNaN(missing) || isNaN(prefix)
+            || fetched < 0 || missing < 0 || prefix < 0 || prefix > expectedFrames
+            || (missing === 0) !== (prefix === expectedFrames)) return
+        gotDone = true
+        if (pruned) root.yrLastTilePruneMs = Date.now()
+        const now = Date.now()
+        if (!allowNetwork || root.offline || now < root.backoffUntil.yr) root.yrDiskScannedKey = key
+        console.log("nordic-weather: yr radar tiles, " + fetched + " fetched" + (missing ? ", " + missing + " missing" : ""))
+        root.yrRadarDoneCount = prefix
+        root.yrRadarDoneKey = key
+        if (prefix > 0) Qt.callLater(root.maybeComposeYrFrames)
+        if (missing > 0 && allowNetwork && !root.offline && now >= root.backoffUntil.yr) {
           root.yrRetryCount++
           yrRetry.restart()
         }
-      } else {
-        Qt.callLater(root.maybeComposeYrFrames)
-        root.yrRadarDoneCount = key === root.yrRadarDoneKey ? Math.max(root.yrRadarDoneCount, upTo) : upTo
-        root.yrRadarDoneKey = key
       }
     }
-    onIdle: root.maybeDownloadYrTiles()
+    function settle() {
+      if (running) return
+      if (!cancelled && !gotDone && gen === root.yrDownloadGen && key !== "" && key === root.yrRadarKey) {
+        const now = Date.now()
+        if (allowNetwork && !root.offline && now >= root.backoffUntil.yr) {
+          root.yrRetryCount++
+          yrRetry.restart()
+        } else {
+          root.yrDiskScannedKey = key
+        }
+      }
+      root.maybeDownloadYrTiles()
+    }
+    stdout: SplitParser {
+      onRead: function(line) { yrRadarProc.handleLine(line) }
+    }
   }
   readonly property var radarDownloadProc: yrRadarProc
 
   TileProcess {
     id: yrFramesProc
     property var loop: null
+    property string maskFile: ""
+    property bool pruned: false
     onFinished: (key, ok, total, made) => {
+      if (cancelled || gen !== root.yrComposeGen) return
       console.log("nordic-weather: yr radar images assembled, " + made + "/" + total)
       if (ok && made === total) {
+        if (!loop || loop.base !== root.yrRadarKey || loop.viewKey !== root.yrViewKey) return
         root.yrComposedKey = loop.base
         root.yrComposedCount = loop.ready
+        root.yrComposedMaskFile = maskFile
+        if (pruned) root.yrLastFramePruneMs = Date.now()
         root.yrRetryCount = 0
-        // Only for the radar as it is now (not one dropped or replaced
-        // meanwhile); a partial loop only stands in while nothing complete
-        // plays.
-        if (loop.base === root.yrRadarKey && loop.viewKey === root.yrViewKey
-            && (!loop.partial || !(root.yrShownValid && !root.yrShown.partial))) {
+        // Partial loops stand in only while nothing complete plays, and only
+        // once the exact coverage mask required by this loop has been built
+        // (an unpublished background batch may have skipped its mask).
+        const requiredMask = Model.radarMaskFile(loop.frames[Model.radarCoverageIndex(loop)], loop.viewKey)
+        if (maskFile === requiredMask && (!loop.partial || !(root.yrShownValid && !root.yrShown.partial))) {
           root.yrPending = loop
           root.publishYrLoop(false)
         }
-      } else if (loop.base === root.yrRadarKey) {
-        // A tile went missing after its batch was counted: check the
-        // downloads again (only missing tiles are fetched) after a delay.
+      } else if (loop && loop.base === root.yrRadarKey) {
+        // A tile went missing or failed validation: stop any active download
+        // stream so it can't re-advertise the broken prefix, then retry.
+        root.cancelYrDownload()
         root.yrRadarDoneKey = ""
+        root.yrDiskScannedKey = ""
         root.yrRetryCount++
         yrRetry.restart()
       }
     }
-    // The view may have changed while this ran.
+    // The view may have changed or more frames may be ready while this ran.
     onIdle: root.maybeComposeYrFrames()
   }
+  readonly property var radarComposeProc: yrFramesProc
 
   Process {
     id: geocodeProc
@@ -1677,6 +1872,8 @@ Scope {
     precision: SystemClock.Minutes
     onDateChanged: {
       root.yrClockMs = Date.now()
+      if (root.yrDiskScannedKey !== "" && !root.offline && root.yrClockMs >= root.backoffUntil.yr)
+        root.yrDiskScannedKey = ""
       // Fetching first: a rebuild that fails must not stop the request
       // that could replace what it failed on.
       root.maybeFetch(false)

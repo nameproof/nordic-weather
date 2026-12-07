@@ -2753,7 +2753,7 @@ function viewTiles(view, width, height) {
 // when building a download command, including for older cached indexes.
 function isTileUrl(url) {
   return typeof url === "string" && url.length <= 1024 && url.indexOf(YR_TILES + "/") === 0
-    && !/[\x00-\x20\x7f\\]/.test(url)
+    && !/[\x00-\x20\x7f"\\]/.test(url)
 }
 
 function tileUrl(template, z, x, y) {
@@ -2971,18 +2971,6 @@ function radarFramesKey(frames) {
   return parts.join(",")
 }
 
-// Every radar tile a map view needs, for every frame. → [{ url, file }]
-function radarDownloads(radarTiles, frames) {
-  var out = []
-  for (var f = 0; f < frames.length; f++) {
-    for (var r = 0; r < radarTiles.length; r++) {
-      var t = radarTiles[r]
-      out.push({ url: tileUrl(frames[f].template, t.z, t.x, t.y), file: radarTileFile(t, frames[f]) })
-    }
-  }
-  return out
-}
-
 // ---- Pre-assembled radar frames. Decoding 20–25 tiles per frame, 4 times
 // a second, is costly; one image the size of the map decodes ≈3× faster.
 // ImageMagick (in Omarchy's base packages) assembles each frame once, in the
@@ -3051,30 +3039,43 @@ function frameComposeSpecs(radarTiles, frames, viewKey, coverageFrame) {
   return specs
 }
 
-// Assemble missing images (4 at a time), scaling tiles to the view's tile
-// size by area averaging (-scale: exact pixel overlap; a 2x enlargement
-// repeats each pixel). A rain image (f_rain_*) keeps the palette colours
-// and makes dry and no-coverage transparent, on a transparent background.
-// A mask (f_mask_*) keeps only no-coverage, white, with the rest black, as
-// one grey channel. An image with a tile missing is left out rather than
-// drawn with a hole. Only decode PNG tiles of at most 256x256, with a
-// bounded canvas and pixel cache. Temporary output lives in a fresh
-// private directory, never a planted .part link. Images and work folders
-// older than 2 h are pruned first, so an image still wanted is assembled
-// again rather than counted and then deleted.
+// Assemble missing images in a bounded worker pool (up to 6 on multi-core
+// hosts), scaling tiles to the view's tile size by area averaging (-scale:
+// exact pixel overlap; a 2x enlargement repeats each pixel). A rain image
+// (f_rain_*) keeps the palette colours and makes dry and no-coverage
+// transparent, on a transparent background. A mask (f_mask_*) keeps only
+// no-coverage, white, with the rest black, as one grey channel. An image
+// with a tile missing is left out rather than drawn with a hole. Only decode
+// PNG tiles of at most 256x256, with a bounded canvas and pixel cache.
+// Temporary output lives in a fresh private directory, never a planted .part
+// link. When prune is enabled (default true), images and work folders older
+// than 2 h are pruned first, so an image still wanted is assembled again
+// rather than counted and then deleted. Runs in its own session (setsid) so
+// SIGTERM cleanly kills all workers and ImageMagick children.
 // Prints "<images> <images on disk>".
-function frameComposeCommand(dir, width, height, tilePx, specs) {
+function frameComposeCommand(dir, width, height, tilePx, specs, prune) {
   if (!(width >= 1 && width <= 1024 && height >= 1 && height <= 1024 && tilePx >= 1 && tilePx <= 512))
     return ["false"]
+  var pruneFlag = prune === false ? "0" : "1"
   var script = 'set -euo pipefail\n'
-    + 'dir=$1; w=$2; h=$3; px=$4; cache=${dir%/*}; shift 4\n'
+    + 'dir=$1; w=$2; h=$3; px=$4; prune=$5; cache=${dir%/*}; shift 5\n'
     + cacheGuardScript()
     + [
       'mkdir -p -- "$dir"',
-      'find "$dir" -maxdepth 1 -name "f_*.png" -mmin +120 -delete 2>/dev/null || true',
-      'find "$dir" -maxdepth 1 -type d -name ".nw-frames.*" -mmin +120 -exec rm -rf -- {} + 2>/dev/null || true',
+      'work=""',
+      'cleanup() {',
+      '  trap "" TERM INT',
+      '  kill -TERM -- -$$ 2>/dev/null || true',
+      '  wait 2>/dev/null || true',
+      '  [[ -n $work ]] && rm -rf -- "$work"',
+      '}',
+      'trap cleanup EXIT',
+      'trap \'exit 143\' TERM INT',
+      'if [[ $prune == 1 ]]; then',
+      '  find "$dir" -maxdepth 1 -name "f_*.png" -mmin +120 -delete 2>/dev/null & wait $! 2>/dev/null || true',
+      '  find "$dir" -maxdepth 1 -type d -name ".nw-frames.*" -mmin +120 -exec rm -rf -- {} + 2>/dev/null & wait $! 2>/dev/null || true',
+      'fi',
       'work=$(mktemp -d "$dir/.nw-frames.XXXXXXXX")',
-      'trap \'rm -rf -- "$work"\' EXIT',
       'compose() {',
       '  local IFS="|"; local parts; read -ra parts <<< "$1"',
       '  [[ ${parts[0]} =~ ^f_[[:alnum:]_-]+[.]png$ ]] || return 1',
@@ -3085,14 +3086,15 @@ function frameComposeCommand(dir, width, height, tilePx, specs) {
       '    canvas=black split=(-fill black +opaque white)',
       '    opts=(-colorspace Gray -depth 8 -define png:color-type=0) kind=PNG',
       '  fi',
-      '  local args=(-size "${w}x${h}" "xc:$canvas") p f l t',
+      '  local args=(-size "${w}x${h}" "xc:$canvas") p f l t geom',
       '  for p in "${parts[@]:1}"; do',
       '    IFS=: read -r f l t <<< "$p"',
       '    [[ $f =~ ^r_[[:alnum:]_-]+[.]png$ ]] || return 1',
       '    [[ -f $dir/$f && -s $dir/$f && ! -L $dir/$f ]] || return 0',
+      '    printf -v geom "%+d%+d" "$l" "$t"',
       '    args+=("(" -limit width 256 -limit height 256 "png:$dir/$f"',
       '      -limit width 1024 -limit height 1024 "${split[@]}" -scale "${px}x${px}!" ")"',
-      '      -geometry "$(printf "%+d%+d" "$l" "$t")" -composite)',
+      '      -geometry "$geom" -composite)',
       '  done',
       '  if magick -limit thread 1 -limit time 10 -limit width 1024 -limit height 1024 \\',
       '    -limit memory 128MiB -limit map 0 -limit disk 0 -limit list-length 2 \\',
@@ -3111,14 +3113,37 @@ function frameComposeCommand(dir, width, height, tilePx, specs) {
       '    fi',
       '  fi',
       '}',
-      'n=0',
-      'for spec in "$@"; do compose "$spec" & n=$((n + 1)); if (( n % 4 == 0 )); then wait; fi; done',
-      'wait',
+      'cpus=$(nproc 2>/dev/null || echo 4)',
+      '[[ $cpus =~ ^[0-9]+$ ]] || cpus=4',
+      'if (( cpus <= 4 )); then',
+      '  workers=$cpus',
+      'else',
+      '  workers=$(( 4 + (cpus - 4) / 4 ))',
+      '  if (( workers > 6 )); then workers=6; fi',
+      'fi',
+      'if (( workers < 1 )); then workers=1; fi',
+      'active=0',
+      'for spec in "$@"; do',
+      '  out_name=${spec%%|*}',
+      '  if [[ ! $out_name =~ ^f_[[:alnum:]_-]+[.]png$ ]]; then continue; fi',
+      '  if [[ -f $dir/$out_name && -s $dir/$out_name && ! -L $dir/$out_name ]]; then continue; fi',
+      '  if (( active >= workers )); then',
+      '    finished=""',
+      '    wait -n -p finished 2>/dev/null || true',
+      '    if [[ -n ${finished:-} ]]; then active=$((active - 1)); else active=0; fi',
+      '  fi',
+      '  compose "$spec" &',
+      '  active=$((active + 1))',
+      'done',
+      'wait || true',
       'made=0',
-      'for spec in "$@"; do [[ -f $dir/${spec%%|*} && -s $dir/${spec%%|*} && ! -L $dir/${spec%%|*} ]] && made=$((made + 1)); done',
+      'for spec in "$@"; do',
+      '  out_name=${spec%%|*}',
+      '  if [[ $out_name =~ ^f_[[:alnum:]_-]+[.]png$ && -f $dir/$out_name && -s $dir/$out_name && ! -L $dir/$out_name ]]; then made=$((made + 1)); fi',
+      'done',
       'echo "$# $made"'
     ].join("\n") + "\n"
-  return ["bash", "-c", script, "bash", dir, String(width), String(height), String(tilePx)].concat(specs)
+  return ["setsid", "bash", "-c", script, "bash", dir, String(width), String(height), String(tilePx), pruneFlag].concat(specs)
 }
 
 // Place labels for a map view. places.json names its columns in `fields`:
@@ -3190,54 +3215,164 @@ function cacheSetupCommand(cacheDir, settingsDir) {
   return ["bash", "-c", script, "bash", cacheDir, settingsDir]
 }
 
-// Fetch the tiles that aren't cached yet (24 at a time over HTTP/2: the
-// tiles are ~3 KB, so request latency limits, not bandwidth; 24 gives
-// ≈180–250 tiles/s, 12 ≈130–180, and 48 is slower again) into a fresh
-// private folder, then move each finished tile into place: a failed
-// transfer never leaves a broken tile, and a planted link is replaced, not
-// written through. A URL that isn't a yr.no tile (isTileUrl) is skipped.
-// A file-size limit (ulimit -f) holds each tile to MAX_TILE_BYTES: a write
-// past it fails that transfer (SIGXFSZ is ignored, so it doesn't kill
-// curl), and --remove-on-error drops the partial file. Tiles, .part files
-// and work folders older than 2 h are pruned first, so a tile still wanted
-// is fetched again rather than counted and then deleted.
-// Prints "<fetched> <missing>": fetched counts the tiles downloaded, missing
-// those still not on disk afterwards (failed, or listed in the index before
-// yr.no published them).
-function tileDownloadCommand(dir, downloads, agent) {
+// Stream missing radar tiles for a loop over one persistent HTTP/2 curl
+// session (24 parallel transfers, per-transfer deadline 20 s, connect
+// timeout 10 s) into a fresh private folder, moving each completed tile
+// atomically into place (never writing through planted symlinks or .part
+// files). Already-cached tiles are scanned first so warm reopens, zoom
+// switches and offline/429 disk-only checks emit ready prefixes immediately.
+// Only validated yr.no tile URLs (isTileUrl) and ASCII basenames enter
+// curl.cfg; ulimit -f caps each tile to MAX_TILE_BYTES.
+// Streams:
+//   "ready <prefix>"                as contiguous frame prefixes finish
+//   "throttled"                     immediately on HTTP 429 (stopping curl)
+//   "done <fetched> <missing> <prefix>"  authoritative final disk scan
+function radarDownloadCommand(dir, radarTiles, frames, agent, options) {
+  var opts = options || {}
+  var firstEmit = Math.max(1, parseInt(opts.firstEmit, 10) || 3)
+  var stepEmit = Math.max(1, parseInt(opts.stepEmit, 10) || 3)
+  var pruneFlag = opts.prune === false ? "0" : "1"
+  var allowNet = opts.allowNetwork === false ? "0" : "1"
+  var tiles = Array.isArray(radarTiles) ? radarTiles : []
+  var list = Array.isArray(frames) ? frames : []
   var script = 'set -euo pipefail\n'
-    + 'dir=$1; ua=$2; max=$3; cache=${dir%/*}; shift 3\n'
+    + 'dir=$1; ua=$2; max=$3; first=$4; step=$5; prune=$6; allow_net=$7; tcount=$8; cache=${dir%/*}; shift 8\n'
     + cacheGuardScript()
     + [
       'mkdir -p -- "$dir"',
-      'find "$dir" -maxdepth 1 \\( -name "r_*.png" -o -name "r_*.png.part" \\) -mmin +120 -delete 2>/dev/null || true',
-      'find "$dir" -maxdepth 1 -type d -name ".nw-tiles.*" -mmin +120 -exec rm -rf -- {} + 2>/dev/null || true',
+      'work=""',
+      'cleanup() {',
+      '  trap "" TERM INT',
+      '  kill -TERM -- -$$ 2>/dev/null || true',
+      '  wait 2>/dev/null || true',
+      '  [[ -n $work ]] && rm -rf -- "$work"',
+      '}',
+      'trap cleanup EXIT',
+      'trap \'exit 143\' TERM INT',
+      'if [[ $prune == 1 ]]; then',
+      '  find "$dir" -maxdepth 1 \\( -name "r_*.png" -o -name "r_*.png.part" \\) -mmin +120 -delete 2>/dev/null & wait $! 2>/dev/null || true',
+      '  find "$dir" -maxdepth 1 -type d -name ".nw-tiles.*" -mmin +120 -exec rm -rf -- {} + 2>/dev/null & wait $! 2>/dev/null || true',
+      'fi',
       'work=$(mktemp -d "$dir/.nw-tiles.XXXXXXXX")',
-      'trap \'rm -rf -- "$work"\' EXIT',
-      'args=(); parts=(); files=(); fetched=0',
-      'while (( $# >= 2 )); do',
-      '  [[ $2 =~ ^r_[[:alnum:]_-]+[.]png$ ]] || exit 1',
-      '  files+=("$2")',
-      '  if [[ -n $1 && ! ( -f $dir/$2 && -s $dir/$2 && ! -L $dir/$2 ) ]]; then',
-      '    args+=(-o "$work/$2" --url "$1"); parts+=("$2")',
-      '  fi',
-      '  shift 2',
+      '[[ $tcount =~ ^[0-9]+$ ]] || exit 1',
+      '(( $# >= tcount )) || exit 1',
+      'tz=(); tx=(); ty=()',
+      'for (( ti = 0; ti < tcount; ti++ )); do',
+      '  IFS=: read -r z x y <<< "$1"',
+      '  [[ $z =~ ^[0-9]+$ && $x =~ ^[0-9]+$ && $y =~ ^[0-9]+$ ]] || exit 1',
+      '  tz[ti]=$z; tx[ti]=$x; ty[ti]=$y',
+      '  shift',
       'done',
-      'if (( ${#parts[@]} )); then',
-      '  (trap "" XFSZ; ulimit -f $((max / 1024)) || exit 1',
-      '   exec curl -q --proto =https --globoff -sS --fail --parallel --parallel-max 24 --max-time 60 --remove-on-error \\',
-      '     -A "$ua" "${args[@]}") 2>/dev/null || true',
-      '  for f in "${parts[@]}"; do',
-      '    if [[ -s $work/$f ]]; then mv -fT -- "$work/$f" "$dir/$f"; fetched=$((fetched + 1)); fi',
+      '(( $# % 2 == 0 )) || exit 1',
+      'fcount=$(( $# / 2 ))',
+      'if (( fcount == 0 || tcount == 0 )); then',
+      '  printf "done 0 0 0\\n"',
+      '  exit 0',
+      'fi',
+      'frame_ids=(); rem=(); req_file=(); req_frame=(); req_seen=(); req_n=0; fetched=0',
+      'exec 3>"$work/curl.cfg"',
+      'fi=0',
+      'while (( $# >= 2 )); do',
+      '  fid=$1; tmpl=$2; shift 2',
+      '  [[ $fid =~ ^[[:alnum:]_-]+$ ]] || exit 1',
+      '  frame_ids[fi]=$fid',
+      '  rem[fi]=0',
+      '  for (( ti = 0; ti < tcount; ti++ )); do',
+      '    f="r_${fid}_${tz[ti]}_${tx[ti]}_${ty[ti]}.png"',
+      '    [[ $f =~ ^r_[[:alnum:]_-]+[.]png$ ]] || exit 1',
+      '    if [[ ! ( -f $dir/$f && -s $dir/$f && ! -L $dir/$f ) ]]; then',
+      '      rem[fi]=$((rem[fi] + 1))',
+      '      if [[ $allow_net == 1 && -n $tmpl ]]; then',
+      '        u=${tmpl//\\{z\\}/${tz[ti]}}',
+      '        u=${u//\\{x\\}/${tx[ti]}}',
+      '        u=${u//\\{y\\}/${ty[ti]}}',
+      '        printf \'url = "%s"\\noutput = "%s"\\n\' "$u" "$f" >&3',
+      '        req_file[req_n]=$f',
+      '        req_frame[req_n]=$fi',
+      '        req_seen[req_n]=0',
+      '        req_n=$((req_n + 1))',
+      '      fi',
+      '    fi',
       '  done',
+      '  fi=$((fi + 1))',
+      'done',
+      'exec 3>&-',
+      'prefix=0',
+      'while (( prefix < fcount && rem[prefix] == 0 )); do prefix=$((prefix + 1)); done',
+      'emitted=0',
+      'if (( prefix > 0 )); then',
+      '  printf "ready %d\\n" "$prefix"',
+      '  emitted=$prefix',
+      'fi',
+      'if (( req_n > 0 )) && [[ $allow_net == 1 ]]; then',
+      '  exec {fd}< <(',
+      '    cd "$work" || exit 1',
+      '    trap "" XFSZ',
+      '    ulimit -f $((max / 1024)) || exit 1',
+      '    exec setpriv --pdeathsig TERM stdbuf -oL curl -q --proto =https --globoff -sS --fail \\',
+      '      --parallel --parallel-max 24 --connect-timeout 10 --max-time 20 --remove-on-error \\',
+      '      -A "$ua" -K curl.cfg -w \'%{exitcode}\\t%{urlnum}\\t%{response_code}\\n\' 2>/dev/null || true',
+      '  )',
+      '  curl_pid=$!',
+      '  while IFS=$\'\\t\' read -r ec unum code <&"$fd"; do',
+      '    if [[ $code == 429 ]]; then',
+      '      printf "throttled\\n"',
+      '      kill -TERM "$curl_pid" 2>/dev/null || true',
+      '      break',
+      '    fi',
+      '    [[ $unum =~ ^[0-9]+$ ]] || continue',
+      '    (( unum >= 0 && unum < req_n )) || continue',
+      '    (( req_seen[unum] == 0 )) || continue',
+      '    req_seen[unum]=1',
+      '    if [[ $ec == 0 ]]; then',
+      '      f=${req_file[unum]}',
+      '      if [[ -s $work/$f ]]; then',
+      '        mv -fT -- "$work/$f" "$dir/$f"',
+      '        fetched=$((fetched + 1))',
+      '        fi=${req_frame[unum]}',
+      '        if (( rem[fi] > 0 )); then rem[fi]=$((rem[fi] - 1)); fi',
+      '        while (( prefix < fcount && rem[prefix] == 0 )); do prefix=$((prefix + 1)); done',
+      '        if (( prefix > emitted )); then',
+      '          if (( emitted < first && prefix >= first )) || (( emitted >= first && prefix - emitted >= step )) || (( prefix == fcount )); then',
+      '            printf "ready %d\\n" "$prefix"',
+      '            emitted=$prefix',
+      '          fi',
+      '        fi',
+      '      fi',
+      '    fi',
+      '  done',
+      '  exec {fd}<&-',
+      '  wait "$curl_pid" 2>/dev/null || true',
       'fi',
       'missing=0',
-      'for f in "${files[@]}"; do [[ -f $dir/$f && -s $dir/$f && ! -L $dir/$f ]] || missing=$((missing + 1)); done',
-      'echo "$fetched $missing"'
+      'final_prefix=0',
+      'prefix_open=1',
+      'for (( fi = 0; fi < fcount; fi++ )); do',
+      '  fid=${frame_ids[fi]}',
+      '  fmiss=0',
+      '  for (( ti = 0; ti < tcount; ti++ )); do',
+      '    f="r_${fid}_${tz[ti]}_${tx[ti]}_${ty[ti]}.png"',
+      '    if [[ ! ( -f $dir/$f && -s $dir/$f && ! -L $dir/$f ) ]]; then',
+      '      missing=$((missing + 1))',
+      '      fmiss=1',
+      '    fi',
+      '  done',
+      '  if (( prefix_open == 1 && fmiss == 0 )); then',
+      '    final_prefix=$((final_prefix + 1))',
+      '  else',
+      '    prefix_open=0',
+      '  fi',
+      'done',
+      'printf "done %d %d %d\\n" "$fetched" "$missing" "$final_prefix"'
     ].join("\n") + "\n"
-  var cmd = ["bash", "-c", script, "bash", dir, agent, String(MAX_TILE_BYTES)]
-  for (var i = 0; i < downloads.length; i++)
-    cmd.push(isTileUrl(downloads[i].url) ? downloads[i].url : "", downloads[i].file)
+  var cmd = ["setsid", "bash", "-c", script, "bash", dir, agent, String(MAX_TILE_BYTES),
+             String(firstEmit), String(stepEmit), pruneFlag, allowNet, String(tiles.length)]
+  for (var i = 0; i < tiles.length; i++)
+    cmd.push(tiles[i].z + ":" + tiles[i].x + ":" + tiles[i].y)
+  for (var j = 0; j < list.length; j++) {
+    var tmpl = isTileUrl(list[j].template) ? list[j].template : ""
+    cmd.push(radarFrameId(list[j]), tmpl)
+  }
   return cmd
 }
 
@@ -3302,7 +3437,6 @@ if (typeof module !== "undefined") {
     radarFrames: radarFrames,
     tileRunId: tileRunId,
     mapFrameLabel: mapFrameLabel,
-    radarDownloads: radarDownloads,
     radarFramesKey: radarFramesKey,
     rulerTicks: rulerTicks,
     radarImageSlots: radarImageSlots,
@@ -3318,7 +3452,7 @@ if (typeof module !== "undefined") {
     frameComposeSpecs: frameComposeSpecs,
     frameComposeCommand: frameComposeCommand,
     cacheSetupCommand: cacheSetupCommand,
-    tileDownloadCommand: tileDownloadCommand,
+    radarDownloadCommand: radarDownloadCommand,
     NOWCAST_BACKGROUND_MS: NOWCAST_BACKGROUND_MS,
     SMHI_WARNINGS_URL: SMHI_WARNINGS_URL,
     FMI_RSS_URL: FMI_RSS_URL,

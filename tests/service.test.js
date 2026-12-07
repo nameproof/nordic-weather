@@ -248,3 +248,78 @@ for (const shape of ["WatchedFile", "FileView"]) {
     }
   })
 }
+
+test("Quickshell: production streaming radar scheduler, zoom cap, background pipeline, hover prefetch and backoff disk scan", {
+  skip: !fs.existsSync("/usr/bin/qs") || !fs.existsSync("/usr/share/omarchy/shell/Commons")
+    || !fs.existsSync("/usr/bin/magick") ? "Quickshell, Omarchy and ImageMagick required" : false
+}, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nordic-stream-service-"))
+  try {
+    for (const file of ["Service.qml", "RadarImages.qml", "Model.js"])
+      fs.copyFileSync(path.join(__dirname, "..", file), path.join(dir, file))
+    fs.copyFileSync(path.join(__dirname, "qml", "radar-stream.qml"), path.join(dir, "shell.qml"))
+    fs.symlinkSync("/usr/share/omarchy/shell/Commons", path.join(dir, "Commons"))
+    const cache = path.join(dir, "cache")
+    const tiles = path.join(cache, M.PLUGIN_ID, "tiles")
+    fs.mkdirSync(tiles, { recursive: true })
+    const sampleTile = path.join(dir, "sample.png")
+    execFileSync("magick", ["-size", "256x256", "xc:blue", sampleTile])
+    const base = Math.floor(Date.now() / 300000) * 300000 - 1800000
+    // Pre-populate only the first 2 frames at step 0 (z5) for the partial-cache
+    // backoff disk-only scan check in stage 5.
+    const view0 = M.mapView(0, 57.93, 12.53, 256, 192)
+    for (const offset of [300000, 600000])
+      for (const t of M.viewTiles(M.radarView(view0), 256, 192))
+        fs.copyFileSync(sampleTile, path.join(tiles, M.radarTileFile(t, { timeMs: base + offset })))
+    // Fake curl supporting both -K curl.cfg (tile stream) and --url (index prefetch).
+    const bin = path.join(dir, "bin")
+    fs.mkdirSync(bin)
+    const obsBody = JSON.stringify({ times: [{ time: new Date(base).toISOString(), tiles: { png: "https://tiles.yr.no/test/0/{z}/{x}/{y}.png" } }] })
+    fs.writeFileSync(path.join(bin, "curl"), `#!/bin/bash
+cfg=""
+url=""
+prev=""
+for a in "$@"; do
+  if [[ $prev == -K ]]; then cfg=$a
+  elif [[ $prev == --url ]]; then url=$a
+  fi
+  prev=$a
+done
+if [[ -n $cfg ]]; then
+  unum=0
+  url=""
+  while IFS= read -r line; do
+    if [[ $line == 'url = "'*'"' ]]; then
+      url=\${line#'url = "'}; url=\${url%'"'}
+    elif [[ $line == 'output = "'*'"' ]]; then
+      out=\${line#'output = "'}; out=\${out%'"'}
+      if [[ $url == */1500000/* ]]; then sleep 0.35; fi
+      cp "${sampleTile}" "$out"
+      printf '0\\t%d\\t200\\n' "$unum"
+      unum=$((unum + 1))
+    fi
+  done < "$cfg"
+elif [[ $url == *precipitation-observations* ]]; then
+  printf 'HTTP/2 200\\r\\ncontent-type: application/json\\r\\n\\r\\n%s' '${obsBody}'
+elif [[ $url == *precipitation-nowcast* ]]; then
+  printf 'HTTP/2 200\\r\\ncontent-type: application/json\\r\\n\\r\\n{"times":[]}'
+else
+  printf 'HTTP/2 404\\r\\n\\r\\n'
+fi
+`, { mode: 0o755 })
+    const runtime = path.join(dir, "runtime")
+    fs.mkdirSync(runtime, { mode: 0o700 })
+    const result = spawnSync("qs", ["-p", path.join(dir, "shell.qml"), "--no-color"], {
+      encoding: "utf8", timeout: 25000,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, QT_QPA_PLATFORM: "offscreen",
+        QT_QUICK_BACKEND: "software", HOME: path.join(dir, "home"), XDG_RUNTIME_DIR: runtime,
+        XDG_CACHE_HOME: cache, QML_DISABLE_DISK_CACHE: "1", RADAR_TEST_BASE: String(base) }
+    })
+    const output = (result.stdout || "") + (result.stderr || "")
+    assert.equal(result.status, 0, (result.error || "") + output)
+    assert.match(output, /RADAR_STREAM_PASS/, output)
+    assert.doesNotMatch(output, /RADAR_STREAM_FAIL|ReferenceError|TypeError|Binding loop/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
